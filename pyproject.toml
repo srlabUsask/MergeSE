@@ -69,7 +69,7 @@ dev = [
     "pytest>=8.0",
     "pytest-xdist>=3.5",
     "filelock>=3.12",
-    "ruff==0.6.9",
+    "ruff==0.17.8",
     "mypy==2.5.0",
 ]
 # For the tests in a real browser. Afterwards, also run: playwright install --with-deps chromium
