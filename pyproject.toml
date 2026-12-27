@@ -1,14 +1,15 @@
 [build-system]
-requires = ["setuptools>=68", "wheel"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "mergese"
-version = "2.0.0"
+dynamic = ["version"]       # __version__ in mergese.py is the only place where it is written
 description = "Post-hoc model merging for software engineering - CLI + web tool."
 readme = "README.md"
 requires-python = ">=3.10"
-license = { file = "LICENSE" }
+license = "Apache-2.0"
+license-files = ["LICENSE"]
 authors = [
     { name = "Palash R. Roy" },
     { name = "Banani Roy" },
@@ -22,44 +23,59 @@ keywords = [
 classifiers = [
     "Development Status :: 4 - Beta",
     "Intended Audience :: Science/Research",
-    "License :: OSI Approved :: Apache Software License",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
     "Topic :: Scientific/Engineering :: Artificial Intelligence",
 ]
 dependencies = [
     "click>=8.1",
-    "torch>=2.0",
+    # 2.6 is the first version in which weights_only=True really keeps a .bin file from running code
+    # (CVE-2025-32434). 2.16 no longer reads .bin files in the old format and no longer writes TorchScript.
+    "torch>=2.6,<2.16",
     "transformers>=4.40",
     "safetensors>=0.4",
+    # transformers needs these two for tokenizers whose vocabulary is a *.model file (PLBART, DeBERTa v3, T5), but does not
+    # install them. sentencepiece 0.2.0 is the first version that goes with protobuf 4 and later.
+    "sentencepiece>=0.2.0",
+    "protobuf>=3.20.2",
     "rich>=13.0",
-    "tqdm>=4.65",
     "numpy>=1.23",
 ]
 
+# requirements.txt lists the same packages. tests/test_server_packaging.py checks that both agree.
 [project.optional-dependencies]
 server = [
-    "flask>=3.0",
-    "flask-cors>=4.0",
-    "gunicorn>=21.2",
+    "flask>=3.1",
+    "flask-cors>=6.0",
+    "gunicorn>=23.0",
 ]
+# Datasets from Hugging Face. Versions before 4 run programs that come with a dataset.
 datasets = [
-    "datasets>=2.18",
+    "datasets>=4.0",
 ]
-# Needed by `mergese export --format onnx`. torch.onnx uses `onnx` at
-# save-time; torch >= 2.1 also pulls `onnxscript` from its exporter path.
-# Both are pre-flighted by the CLI so a missing dep is a readable error.
+# `mergese export --format onnx`. PyTorch needs the first two to write the file; onnxruntime checks it.
 export = [
     "onnx>=1.14",
     "onnxscript>=0.1",
+    "onnxruntime>=1.17",
 ]
+# For all tests, except those in a real browser.
 dev = [
+    "mergese[server,datasets,export]",
     "pytest>=8.0",
-    # The server security/auth tests import the Flask app, so the dev extra
-    # must be able to run the full suite on its own (CI installs ".[dev]").
-    "flask>=3.0",
-    "flask-cors>=4.0",
+    "pytest-xdist>=3.5",
+    "filelock>=3.12",
+    "ruff==0.6.9",
+    "mypy==2.5.0",
+]
+# For the tests in a real browser. Afterwards, also run: playwright install --with-deps chromium
+browser = [
+    "playwright>=1.66",
+    "axe-playwright-python>=0.1.4",
 ]
 
 [project.scripts]
@@ -71,43 +87,24 @@ Repository = "https://github.com/srlabUsask/MergeSE"
 Issues = "https://github.com/srlabUsask/MergeSE/issues"
 
 # ---- packaging ---------------------------------------------------------------
-# The web tool and the bundled benchmark CSVs live outside any Python package,
-# so a bare `pip install mergese` would ship only the Python modules and the
-# server would 404 for / and expose no bundled datasets (B13). Install them as
-# `data-files` under `share/mergese/...`; the server's _first_existing_dir
-# helper searches that location when the repo-tree copies are absent.
+# setup.py finds the modules (mergese*.py), the page (frontend/) and the sample data by itself.
 [tool.setuptools]
-py-modules = ["mergese", "mergese_tasks"]
-include-package-data = true
+include-package-data = false
+
+[tool.setuptools.dynamic]
+version = { attr = "mergese.__version__" }
 
 [tool.setuptools.packages.find]
-where = ["."]
 include = ["server*"]
-exclude = ["artifacts*", "uploads*", "tests*", "deploy*", "frontend*", "data*"]
 
 [tool.setuptools.package-data]
-"server" = ["*.json"]
-
-[tool.setuptools.data-files]
-"share/mergese/frontend" = [
-    "frontend/index.html",
-    "frontend/app.js",
-    "frontend/styles.css",
-    "frontend/favicon.svg",
-]
-"share/mergese/data/benchmarks" = [
-    "data/benchmarks/index.json",
-    "data/benchmarks/bigclonebench_demo.csv",
-    "data/benchmarks/clcdsa_demo.csv",
-    "data/benchmarks/gptclonebench_demo.csv",
-]
+server = ["*.json"]
 
 # ---- ruff ---------------------------------------------------------------
-# Focus on actual bug classes, not style nits. The CI job runs
-# `ruff check mergese.py mergese_tasks.py server/ tests/` with these rules.
-# Expand later if the team wants stricter formatting.
+# Focus on actual bug classes, not style nits. The CI job runs `ruff check .`
+# with these rules. Expand later if the team wants stricter formatting.
 [tool.ruff]
-line-length = 110
+line-length = 120
 target-version = "py310"
 extend-exclude = [
     "artifacts",
@@ -118,27 +115,36 @@ extend-exclude = [
 ]
 
 [tool.ruff.lint]
-# Narrow to rules that catch real bugs without noise:
-# E9  -> syntax errors (parse failures, invalid tokens)
-# F4  -> import issues (F401 unused, F403 star-import, F405 undefined-from-star)
-# F6  -> literal + redefinition bugs (F601, F602, F621, ...)
-# F7  -> syntax issues python flagged (F701, F702, ...)
-# F8  -> F811 redefinition, F821 undefined-name, F841 unused variable
-# F9  -> boolean/if/assignment smells
-# W6  -> deprecated syntax (invalid escape sequences etc)
-# S102, S106, S108 -> exec / hard-coded password / /tmp paths (not S110 bare-pass:
-#        the project uses OSError-swallow pattern deliberately)
-#
-# F821 was previously disabled because mergese.py uses `torch = _lazy_torch()`
-# and ruff couldn't resolve `"torch.Tensor"` string annotations - which hid a
-# real `_REGISTRY` undefined-name bug that only surfaced via a 3rd-party
-# audit. The TYPE_CHECKING import block in mergese.py now exposes `torch` to
-# ruff without eager-loading at runtime, so F821 is safe to enable.
-# B (bugbear) is OFF for now to keep the first-day CI green; graduate later.
-select = ["E9", "F4", "F6", "F7", "F8", "F9", "W6", "S102", "S106", "S108"]
-ignore = []
+# Rules that find mistakes, not matters of taste:
+#   F    names that do not exist, imports and variables that nothing uses
+#   B    code that often does something else than it seems to
+#   PLE  what pylint calls errors
+#   E9, W6                syntax and escapes
+#   S102, S106, S108      exec, passwords in the code, fixed names in /tmp
+#   E501                  lines longer than 120 characters
+# `import torch` below TYPE_CHECKING in mergese.py is for F821: types such as "torch.Tensor" are known then.
+select = ["B", "E501", "E9", "F", "PLE", "S102", "S106", "S108", "W6"]
+# B904: people read our messages, and not the errors behind them. B905: `strict` only where a difference can happen.
+ignore = ["B904", "B905"]
 
 [tool.ruff.lint.per-file-ignores]
-# Tests legitimately redefine fixtures, import for side effects, and set
-# disposable "test-secret" strings - no S106 (hardcoded password) complaints.
-"tests/*" = ["F401", "F811", "S106", "S108"]
+# Tests hold long lines of data, and passwords and folders that are not real.
+"tests/*" = ["E501", "S106", "S108"]
+
+[tool.mypy]
+files = ["mergese.py", "mergese_data.py", "mergese_models.py", "mergese_tasks.py", "server"]
+python_version = "3.10"
+check_untyped_defs = true
+strict_optional = false         # None is a normal answer here, and the tests cover it
+# The result does not depend on which packages are installed.
+ignore_missing_imports = true
+follow_imports = "silent"
+
+[[tool.mypy.overrides]]
+module = ["datasets.*", "torch.*", "transformers.*"]
+follow_imports = "skip"
+
+# What `pytest --cov` measures: the program, not its tests.
+[tool.coverage.run]
+source = ["."]
+omit = ["tests/*", "deploy/*", "setup.py"]

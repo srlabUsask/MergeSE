@@ -1,5 +1,5 @@
 blank_issues_enabled: true
 contact_links:
-  - name: Question or discussion
-    url: https://github.com/srlabUsask/MergeSE/discussions
-    about: For open-ended questions and design discussions.
+  - name: Documentation
+    url: https://github.com/srlabUsask/MergeSE#documentation
+    about: Commands, file formats, the API, and how to run your own server. If that leaves a question open, ask it in a blank issue.

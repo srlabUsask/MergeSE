@@ -2,8 +2,7 @@ name: Docker image
 
 # The Dockerfile is a supported deploy surface (docker-compose.yml references
 # it). Build it on every PR that touches container-relevant files and boot the
-# image once to make sure gunicorn comes up and /api/health responds. Also
-# catches the "accidentally bumped workers=2 again" class of regression.
+# image once to make sure gunicorn comes up and /api/health responds.
 
 on:
   push:
@@ -12,14 +11,15 @@ on:
     branches: [main]
     paths:
       - "Dockerfile"
+      - ".dockerignore"
       - "docker-compose.yml"
       - "deploy/**"
-      - "requirements.txt"
+      - "requirements.*"
       - "pyproject.toml"
       - "server/**"
       - "frontend/**"
-      - "mergese.py"
-      - "mergese_tasks.py"
+      - "data/**"
+      - "mergese*.py"
       - ".github/workflows/docker.yml"
   workflow_dispatch:
 
@@ -50,23 +50,15 @@ jobs:
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
-      - name: Static CMD check (gunicorn must be -w 1)
-        # Pin: the Dockerfile is required to run gunicorn with -w 1 because
-        # the job registry is in-process memory (see B05 in the audits).
-        # If someone bumps it back to -w 2, fail here loudly.
+      - name: docker-compose.yml is valid, also with the limits for a small computer
         run: |
-          cmd=$(docker image inspect mergese:ci --format '{{json .Config.Cmd}}')
-          echo "image CMD: $cmd"
-          if echo "$cmd" | grep -q '"-w","1"'; then
-            echo "OK: single-worker gunicorn pinned"
-          else
-            echo "::error::Dockerfile CMD must run gunicorn with -w 1; got $cmd"
-            exit 1
-          fi
+          docker compose config --quiet
+          MERGESE_CPUS=1 MERGESE_MEMORY=3500m docker compose config --format json \
+            | jq -e '.services.mergese | .cpus == 1 and .mem_limit == "3670016000"'
 
       - name: Boot container + probe /api/health
         run: |
-          docker run -d --name mergese-ci --rm \
+          docker run -d --name mergese-ci \
             -p 127.0.0.1:18880:8765 \
             -e MERGESE_REQUIRE_AUTH=0 \
             mergese:ci
@@ -77,16 +69,26 @@ jobs:
             fi
             sleep 1
           done
-          curl -sSf http://127.0.0.1:18880/api/health
+          # The version comes from the command line tool, so this also shows that the tool starts.
+          health=$(curl -sSf http://127.0.0.1:18880/api/health)
+          echo "$health"
+          [[ "$health" =~ \"version\":\ ?\"[0-9] ]]
 
       - name: Verify endpoints behave as expected inside the container
         run: |
           set -e
-          for path in / /app.js /api/health /api/v1/config /api/tasks /api/presets; do
+          for path in / /js/main.js /mergese.css /api/health /api/v1/config /api/tasks /api/presets; do
             code=$(curl -sS -o /dev/null -w "%{http_code}" "http://127.0.0.1:18880${path}")
             echo "  ${code}  ${path}"
             [ "$code" = "200" ] || { echo "::error::container ${path} returned ${code}"; exit 1; }
           done
+
+      - name: The container stops by itself, without being killed
+        run: |
+          docker stop -t 30 mergese-ci
+          code=$(docker inspect mergese-ci --format '{{.State.ExitCode}}')
+          echo "exit code $code"
+          [ "$code" = 0 ]
 
       - name: Dump container logs on any failure
         if: failure()

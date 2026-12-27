@@ -44,13 +44,7 @@
       "type": "shell",
       "command": "python server/app.py",
       "problemMatcher": [],
-      "options": {
-        "env": {
-          "MERGESE_PORT": "8765",
-          "MERGESE_HOST": "0.0.0.0"
-        }
-      },
-      "detail": "Run the Flask dev server directly (requires `pip install .[server]`). Useful when Docker isn't available."
+      "detail": "Run the server directly on http://localhost:8765 (requires `pip install .[server]`). Only this computer can reach it."
     }
   ]
 }

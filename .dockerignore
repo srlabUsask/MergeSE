@@ -12,6 +12,7 @@ __pycache__/
 *.pyo
 .pytest_cache/
 .mypy_cache/
+.ruff_cache/
 *.egg-info/
 .venv/
 venv/
@@ -36,12 +37,14 @@ checkpoints/
 # Local scratch
 scratch/
 
+# The operator's own settings, which can hold secrets
+docker-compose*.yml
+
 # CI / docs / host-side deploy configs that don't need to be in the image
 .github/
 docs/
 deploy/
 README.md
-LICENSE
 
 # Tests aren't run inside the image
 tests/

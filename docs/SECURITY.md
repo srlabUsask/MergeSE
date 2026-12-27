@@ -1,179 +1,275 @@
-# MergeSE security & deployment hardening
+# Security
 
-MergeSE accepts externally-supplied model files and runs compute jobs on them.
-This document describes the protections built into the tool, how to turn them
-on, and what still has to be done at the deployment / university-IT layer before
-exposing it publicly.
+MergeSE accepts files from people it does not know and computes with them. This page says what protects the
+server and its visitors, what you have to switch on yourself, and what is left for you to do. Read it before you
+let anybody else use your server.
 
-Everything here is **off by default** so a trusted single-tenant install keeps
-working unchanged. Turn the switches on for any publicly reachable deployment.
-
----
-
-## 1. What the tool enforces (in code)
-
-### Untrusted model files never execute code
-* Uploads are **safetensors-only** by default. Pickle-backed checkpoints
-  (`.bin`, `.pt`, `.ckpt`, `.pkl`, ...) and code files (`.py`, `.so`, ...) are
-  refused at upload time (`_scan_unsafe_files`). Pickle checkpoints run
-  arbitrary code on load; safetensors are tensor-only.
-* Every `torch.load` uses `weights_only=True`, so even a pickle that reaches the
-  loader cannot execute code.
-* Override only if you fully trust your users: `MERGESE_ALLOW_PICKLE_UPLOADS=1`.
-
-### Archive uploads are bounded
-`_safe_zip_extract` rejects: path traversal / absolute paths (Zip Slip), too
-many entries, an oversized uncompressed total (checked from the header *and*
-enforced during the copy), and pathological per-entry compression ratios (zip
-bombs). Tunable via `MERGESE_MAX_UNCOMPRESSED_BYTES`, `MERGESE_MAX_ARCHIVE_ENTRIES`,
-`MERGESE_MAX_COMPRESSION_RATIO`.
-
-### The merge worker is sandboxed
-Each job runs in a hardened child process (`_build_worker`):
-* **Stripped environment** — only `PATH`, a job-private `HOME`/`TMPDIR`, and the
-  read-only HF cache path. The full server environment (secrets, DB URLs) is
-  never inherited.
-* **Job-private working directory** — `artifacts/<id>/`, never the app source.
-* **No network** — when the host supports an unprivileged network namespace the
-  worker is wrapped in `unshare -rn`, so it cannot reach the internet, the Flask
-  service, a database, localhost, or cloud-metadata endpoints. This removes the
-  SSRF / network-probing surface entirely.
-* **Resource limits (rlimits)** — CPU seconds (`MERGESE_WORKER_CPU_SEC`), max
-  output file size (`MERGESE_WORKER_MAX_FILE_BYTES`), optional address-space cap.
-* **Hard wall-clock timeout** — `MERGESE_WORKER_TIMEOUT_SEC` (default 1h); on
-  expiry the whole process group is killed.
-
-Because the worker is offline, HuggingFace models must be **pre-cached** on the
-server (or uploaded as safetensors). A job referencing an uncached Hub id is
-refused with an actionable message rather than silently fetching it. Set
-`MERGESE_WORKER_OFFLINE=0` only if you accept on-demand Hub fetches from the
-worker.
-
-> **Note on memory / PID limits.** Reliable per-job RAM and process-count caps
-> need cgroups (`memory.max`, `pids.max`), which require privilege this tool
-> does not assume. `RLIMIT_NPROC` is **off by default** because on Linux it
-> counts every process owned by the uid, not just the job, and trips torch on a
-> shared host. On a single-tenant box you can set `MERGESE_WORKER_MAX_NPROC`.
-> For true multi-tenant isolation, run the worker under a container/VM with
-> cgroup limits (see §4).
-
-### Command execution is injection-free
-The Flask layer never builds shell strings. Jobs are launched with a list of
-arguments and `shell=False`; every user-controllable option is an enum, a
-bounded number, or a server-generated path validated to stay inside its root
-(`resolve_model_ref`). Users cannot pass raw CLI strings.
+- [Before you go public](#before-you-go-public): the short list
+- [Who may use the server](#who-may-use-the-server)
+- [API keys](#api-keys)
+- [What people can upload](#what-people-can-upload)
+- [What a job can do](#what-a-job-can-do)
+- [Downloads from Hugging Face](#downloads-from-hugging-face)
+- [Limits that keep the server usable](#limits-that-keep-the-server-usable)
+- [In the browser](#in-the-browser)
+- [What is stored about people](#what-is-stored-about-people)
+- [What MergeSE does not do](#what-mergese-does-not-do)
+- [If something happens](#if-something-happens)
 
 ---
 
-## 2. Authentication & quotas (opt-in)
+## Before you go public
 
-Set `MERGESE_REQUIRE_AUTH=1` to require an identity on every mutating request
-(`merge`, `evaluate`, `export`, `upload`). Two credential types:
+- [ ] Sign-in is on: `MERGESE_REQUIRE_AUTH=1`. `deploy/provision.sh` switches it on when it sets up a new server, and
+      `deploy/install_service.py` always does. **Everywhere else it is off until you do that**, and then everybody who
+      can reach the server can see and delete everybody's files.
+- [ ] Cloudflare Turnstile keeps programs out (`MERGESE_TURNSTILE_SITE_KEY` and `MERGESE_TURNSTILE_SECRET`), or
+      only people with a key get in (`MERGESE_DISABLE_ANON=1`).
+- [ ] The page is served over https, by nginx with [MergeSE's settings](DEPLOY.md#the-settings-of-nginx). Port 8765
+      cannot be reached from outside. Do not rely on `ufw` for that: Docker opens the ports of containers past it.
+      `docker-compose.yml` therefore only opens the port for the machine itself.
+- [ ] `MERGESE_ALLOW_LOCAL_PATHS` and `MERGESE_ALLOW_PICKLE_UPLOADS` are not set.
+- [ ] The container cannot reach internal systems, see [What a job can do](#what-a-job-can-do).
+- [ ] Your secrets are in `docker-compose.override.yml` or `/etc/mergese.env`, readable only by root
+      (`chmod 600`), and in no repository.
+- [ ] Somebody installs updates of MergeSE, Docker and the system, and gets the mail about the certificate.
+- [ ] Your IT department knows about the server.
 
-| Caller | Credential | How obtained |
-|--------|-----------|--------------|
-| Website user | short-lived **anonymous token** | the web UI renders a Turnstile challenge and calls `POST /api/v1/anon-token` automatically |
-| CLI / programmatic | long-lived **API key** | minted by an admin (also usable in the web UI's "Have an API key?" box) |
-
-With auth on, the front-end gates the whole app behind the challenge, attaches
-the resulting token to every request (`Authorization: Bearer`, or `?token=` for
-the SSE log stream), and each visitor sees only their own jobs. The public
-`/api/v1/config` endpoint tells the front-end whether auth is on and supplies
-the Turnstile site key.
-
-Keys are stored only as SHA-256 hashes; the plaintext is shown once. Tiers cap a
-daily job budget and simultaneous active jobs (`anonymous` / `key` / `approved`,
-see `server/auth.py`). Job **ownership** is recorded, so one caller can never
-read, cancel, or download another's job (cross-tenant requests return 404, not
-403, so job existence isn't leaked).
-
-### Config
-
-| Env var | Meaning |
-|---------|---------|
-| `MERGESE_REQUIRE_AUTH` | `1` to require auth (default `0`) |
-| `MERGESE_ADMIN_TOKEN` | bearer token that guards key minting (`/api/v1/keys`) |
-| `MERGESE_TURNSTILE_SECRET` | Cloudflare Turnstile **secret** key; when set, anon tokens require a passing challenge |
-| `MERGESE_TURNSTILE_SITE_KEY` | Cloudflare Turnstile **site** key (public); the front-end fetches it via `/api/v1/config` to render the widget |
-| `MERGESE_DISABLE_ANON` | **emergency switch**: refuse anonymous tokens, require API keys, no redeploy |
-| `MERGESE_AUTH_DB` | sqlite path for the key/quota store |
-| `MERGESE_AUTH_SECRET` | signing secret for anon tokens (persisted if unset) |
-| `MERGESE_ANON_TTL_SEC` | anon-token lifetime (default 3600) |
-| `MERGESE_ANON_DAILY_JOBS` / `MERGESE_ANON_MAX_ACTIVE` | anonymous tier quota (defaults 30 / 2) |
-| `MERGESE_KEY_DAILY_JOBS` / `MERGESE_KEY_MAX_ACTIVE` | API-key tier quota (defaults 100 / 3) |
-| `MERGESE_APPROVED_DAILY_JOBS` / `MERGESE_APPROVED_MAX_ACTIVE` | approved tier quota (defaults 1000 / 5) |
-
-### Minting keys
-
-Online (admin token required):
-```bash
-curl -X POST -H "Authorization: Bearer $MERGESE_ADMIN_TOKEN" \
-     -H 'content-type: application/json' \
-     -d '{"email":"alice@uni.edu","tier":"key"}' \
-     https://<host>/api/v1/keys
-```
-
-Offline (no server needed):
-```bash
-python server/manage_keys.py mint --email alice@uni.edu --tier key
-python server/manage_keys.py list
-python server/manage_keys.py revoke cli_1a2b3c4d5e6f7a8b
-```
-
-### Using a key / token
+To check from another computer, with your own address:
 
 ```bash
-# API key
-curl -H "Authorization: Bearer mse_live_..." ...
-# anonymous token
-curl -H "X-Anon-Token: <token>" ...
-# check your quota
-curl -H "Authorization: Bearer mse_live_..." https://<host>/api/v1/limits
+curl -s https://mergese.example.edu/api/v1/config       # "require_auth": true
+curl -s https://mergese.example.edu/api/jobs            # an error that asks who you are
+curl -s --max-time 5 http://mergese.example.edu:8765/   # no answer
 ```
 
 ---
 
-## 3. What is NOT in the tool (do this at the deployment layer)
+## Who may use the server
 
-The application cannot provide these; configure them around it:
+Without sign-in, MergeSE only listens on the computer it runs on, unless you tell it otherwise. That is right
+for your own computer. Note that nginx or a published Docker port opens it to others.
 
-* **TLS + production WSGI** — run behind nginx/university ingress → gunicorn.
-  Never expose `app.run()` / Flask debug publicly.
-* **HTTP rate limiting** — per-IP request rate, connection caps, request
-  timeouts, and body-size limits belong in nginx (or Flask-Limiter with Redis).
-  The tool enforces *job* quotas; it does not throttle raw HTTP.
-* **Security headers / CORS / host validation** — set CSP, HSTS,
-  `X-Content-Type-Options`, a non-`*` CORS policy, and host-header validation at
-  the proxy.
-* **Secrets management** — inject `MERGESE_ADMIN_TOKEN`, `MERGESE_TURNSTILE_SECRET`,
-  etc. from the university secret manager, not from committed files.
-* **Central logging** off-host, vulnerability scanning, and an incident contact.
+With `MERGESE_REQUIRE_AUTH=1`, every request that reads or changes something needs a token:
+
+| Who | Token | Where it comes from |
+|---|---|---|
+| Visitor of the page | Visitor token, valid for 24 hours | The page gets it by itself, after Cloudflare's check if you switched that on. It renews it for as long as the visitor's files are kept. |
+| Script or colleague | API key, valid until you switch it off | You create it, see [API keys](#api-keys). |
+
+Each visitor and each key sees only their own uploads, jobs and results. Those of others get the same answer as
+something that does not exist.
+
+A visitor token holds a random number and an expiry date, signed with a secret that only your server knows. The
+browser keeps it. Whoever clears the data of their browser cannot get back to their files, and nobody can look
+up whose they are.
+
+**Turnstile.** Create a widget for your address in the [Cloudflare dashboard](https://dash.cloudflare.com/) under
+Turnstile. Set both keys that you get there. Cloudflare then sees the address of every visitor.
+
+**The way of the token.** It travels in a header, never in a cookie, so other web pages cannot act for a visitor.
+The one exception is the live log, which also takes it as `?token=`, because browsers cannot send headers there.
+For a download, the page first asks for a link that works for six hours and for one job, so that a large download can
+be continued after a break. Anybody who gets hold of that link within this time can use it.
+
+**Tokens in logs.** Such a token or link is part of an address, and web servers write addresses into their logs.
+MergeSE leaves both out of its own log. With [MergeSE's settings](DEPLOY.md#the-settings-of-nginx), nginx also leaves
+them out, except in two cases:
+
+- When the machine itself has a problem, such as a full disk, the whole address is in `/var/log/nginx/error.log`.
+- When somebody uses `http://` although the server has https, it is in `/var/log/nginx/access.log`. Such a request is
+  not encrypted either, so always write `https://` in scripts.
+
+Let only administrators read these logs.
+
+## API keys
+
+On the server:
+
+```bash
+# with Docker, in /opt/mergese
+sudo docker compose exec mergese python server/manage_keys.py mint --email alice@example.edu
+sudo docker compose exec mergese python server/manage_keys.py list
+sudo docker compose exec mergese python server/manage_keys.py revoke cli_1a2b3c4d5e6f7a8b
+
+# without Docker
+sudo -u mergese .venv/bin/python server/manage_keys.py list
+```
+
+`mint` shows the key once. The server only stores a hash of it, so a lost key has to be replaced. `--tier approved`
+allows more jobs, and `--daily-limit 500` sets the number of jobs per day for this key. [WEB.md](WEB.md#sign-in)
+lists the limits of each tier. A key that you switch off stops working at once.
+
+Whoever enters a key on the page stays signed in with it in this browser. On a shared computer, click the number of jobs
+left at the top of the page afterwards, then *Forget the key in this browser*.
+
+Without Docker, these commands do not read `/etc/mergese.env`. If you have set `MERGESE_ARTIFACTS` or `MERGESE_AUTH_DB`
+there, write the same in front of the command. Otherwise it works on another list of keys, which the server does not
+know: `sudo -u mergese env MERGESE_ARTIFACTS=/srv/mergese/artifacts .venv/bin/python server/manage_keys.py list`
+
+To create keys over the network, set `MERGESE_ADMIN_TOKEN` to a long random text (`openssl rand -hex 32`):
+
+```bash
+curl -X POST https://mergese.example.edu/api/v1/keys -H "Authorization: Bearer $MERGESE_ADMIN_TOKEN" \
+     -H "Content-Type: application/json" -d '{"email": "alice@example.edu", "tier": "key"}'
+```
+
+Without that setting, or with a wrong token, this address answers as if it did not exist.
 
 ---
 
-## 4. Stronger isolation (multi-tenant / GPU)
+## What people can upload
 
-The built-in same-host sandbox (stripped env + offline netns + rlimits) is solid
-for a low-trust single box. For untrusted multi-tenant use, run each job in a
-disposable **container or VM** with cgroup memory/PID limits, a read-only root
-filesystem, dropped capabilities, `no-new-privileges`, a seccomp profile, and
-`--network none`. MergeSE already runs the worker as an isolated subprocess, so
-swapping `_build_worker` to launch that subprocess *inside* a per-job container
-is a localized change.
+- **No files that can run code.** Weights are only accepted as safetensors, which hold nothing but numbers. Files
+  in Python's pickle format (`.bin`, `.pt`, `.ckpt` and others) can run code when they are opened, so they are
+  refused. Set `MERGESE_ALLOW_PICKLE_UPLOADS=1` only if you trust everybody who can upload.
+- **Only what a model needs.** From a zip file, MergeSE unpacks the files it knows and nothing else. Links are
+  refused, and so are names that lead out of the folder.
+- **No zip bombs.** The number of files, their size and how far they were compressed are limited, both by what
+  the zip file says and by what really comes out. Small files that would take up much memory are refused as well.
+- **Checked at once.** Configuration, table of contents of the weights and every row of test data are checked
+  during the upload. The server never loads the weights itself; only jobs do.
+- **Nothing is left behind** when an upload is refused or cut off.
 
----
+## What a job can do
 
-## 5. Minimum go-live checklist
+Every job runs in a process of its own:
 
-Before exposing MergeSE publicly:
+- It gets a fixed list of arguments. No text from a visitor reaches a shell or can become an option.
+- It works in its own folder and gets none of the server's settings or secrets in its environment.
+- It has limits for running time, computing time and the size of files, and ends together with the server.
+- If memory runs out, Linux ends the job rather than the server.
+- Models are never allowed to bring their own code (`trust_remote_code` is off).
 
-- [ ] University IT has approved the architecture and placement (DMZ/VLAN).
-- [ ] `MERGESE_REQUIRE_AUTH=1`, with a strong `MERGESE_ADMIN_TOKEN`.
-- [ ] `MERGESE_TURNSTILE_SECRET` set (or anonymous access disabled).
-- [ ] Safetensors-only uploads (default; `MERGESE_ALLOW_PICKLE_UPLOADS` unset).
-- [ ] Worker offline confirmed (`unshare -rn` available, or a container with
-      `--network none`).
-- [ ] TLS + gunicorn + nginx with rate limits, body caps, and security headers.
-- [ ] Base encoders pre-cached; arbitrary Hub fetches disabled.
-- [ ] Off-host logging + an emergency `MERGESE_DISABLE_ANON` runbook.
-- [ ] An independent security review / pen test.
+**It is no wall, though.** A job runs as the same user as the server. If somebody found a way to take over
+PyTorch or another library with a crafted model, they would have the rights of the server: they could read the
+files of others and the account database. The wall around this is the container, so prefer Docker on a public
+server, and run nothing else that matters on the same machine.
+
+**Network.** Jobs need no network. Where the system allows it, MergeSE cuts them off. The log says at every
+start whether it does: `Jobs run ... and no network`, or `... and access to the network`. **In Docker, the default
+settings do not allow it.** Then a job that was taken over could reach whatever the container can reach. Limit
+that with your firewall. On a cloud machine, at least block the address that gives out data about the machine:
+
+```bash
+sudo iptables -I DOCKER-USER -d 169.254.169.254 -j DROP     # gone after a restart, unless you save it
+```
+
+**Root in the container.** The server runs as root inside its container, because the volumes of existing
+installations belong to root. This is not root on your machine, but it makes a weakness in Docker more
+serious. Keep Docker up to date.
+
+## Downloads from Hugging Face
+
+People can name any public model or dataset on the Hugging Face Hub. The server downloads it in a separate
+process, before the job starts and without the job's data.
+
+- The server never opens an address that somebody gives it, so nobody can make it call another machine. From the address
+  of a page on huggingface.co, it only takes the name of the model or dataset. All other addresses are refused.
+- Models and datasets with their own program code are not run. If a model only exists as a `.bin` file, the job
+  opens it in PyTorch's safe mode, which does not run code. That is why MergeSE needs PyTorch 2.6 or newer.
+- A dataset can only bring files of its own. If its description points to other places, such as files on this server or
+  addresses in your network, it is refused.
+- Size and time are limited, and so is the disk space for all downloaded models.
+- With sign-in, your own Hugging Face login is not used, and every job asks whether a model is open to everybody. So
+  visitors cannot reach your private models, even if you have downloaded them on this machine before.
+
+`MERGESE_HF_AUTO_PREFETCH=0` switches downloads off. Then nobody is asked, and visitors can use every model in the folder
+of downloaded models (`HF_HOME`). Give such a server a folder of its own.
+
+## Limits that keep the server usable
+
+| What | Limit | Setting |
+|---|---|---|
+| Jobs of one visitor | 30 per day, 2 at a time | `MERGESE_ANON_DAILY_JOBS`, `MERGESE_ANON_MAX_ACTIVE` |
+| Jobs of all | 2 at a time, 8 with those that wait | `MERGESE_MAX_CONCURRENT`, `MERGESE_MAX_QUEUE` |
+| Length of a job | 1 hour. A job that would need several times as long is refused at once. | `MERGESE_WORKER_TIMEOUT_SEC` |
+| One upload | 3 GB | `MERGESE_MAX_UPLOAD_BYTES` |
+| All files of one visitor | 20 GB | `MERGESE_MAX_VISITOR_BYTES` |
+| Free disk space that is never used | 2 GB | `MERGESE_MIN_FREE_BYTES` |
+| Requests from one address | 30 per second, new jobs and uploads 2 per second | `deploy/nginx/limits.conf` |
+| Memory, CPUs, processes | 6 GB, 3 CPUs, 512 | `docker-compose.yml` |
+
+The first and the fifth need sign-in. [WEB.md](WEB.md#settings) describes all settings.
+
+MergeSE cannot stop an attack with very many requests from many addresses. Your network or a service such as
+Cloudflare has to do that. If you put one in front, read
+[DEPLOY.md](DEPLOY.md#behind-another-proxy-or-cloudflare) first.
+
+**Whose request is it?** nginx limits the requests of each address. MergeSE needs the address of a visitor for
+Cloudflare's check and for its log. It takes it from the header `X-Forwarded-For`, but only if the request comes from an
+address in `MERGESE_TRUSTED_PROXIES`. Anybody else could write anything into that header.
+
+## In the browser
+
+The server sends these headers with every answer: a content security policy that only allows scripts of the page
+itself and Cloudflare's check, `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, a referrer and a
+permissions policy, and over https also `Strict-Transport-Security`. Do not add them in nginx as well.
+
+Web pages at other addresses cannot read answers of the API, and the server refuses it if they want to start, upload or
+delete something. The exceptions are `https://mergese.usask.ca`, a page that you develop at `http://localhost:5173`, and
+those that you list in `MERGESE_CORS_ORIGINS`. A `*` in this setting stands for all web pages. Only use it with sign-in:
+without it, every page that one of your visitors has open could read and delete all uploads and results.
+
+There are two gaps:
+
+- Only the browser knows which page a request comes from. It tells the server over https and on your own computer, but
+  not over `http://` to another one. Old browsers, such as Safari before version 16.4, never tell. If others reach your
+  server over `http://`, any page that they open can start jobs there. With sign-in it cannot, because it has no token.
+- A page can let its own name lead to your server. Over https the browser refuses that, because the certificate is for
+  another name. Over `http://` it takes MergeSE for a part of that page, and the page can read everything. With sign-in
+  it cannot get at anybody's files, but it can do what every new visitor can: see the models that you offer, start jobs
+  and download the results. `MERGESE_DISABLE_ANON=1` prevents that.
+
+  Without sign-in, `python server/app.py` is safe from this as long as you do not change `MERGESE_HOST`, because it only
+  answers at `localhost`, `127.0.0.1` and `[::1]`. In Docker or with gunicorn, MergeSE answers to every name.
+
+Error messages hold no paths and no program code. Some name the version of PyTorch or Transformers on the server,
+because a model may need another one. An unexpected error gives a number, and the details are in the server's log under
+that number.
+
+## What is stored about people
+
+| What | Where | How long |
+|---|---|---|
+| Uploads, jobs, results and logs of jobs | `MERGESE_UPLOADS`, `MERGESE_ARTIFACTS` | 48 hours after their last use, or until the visitor deletes them |
+| Number of jobs per visitor and day | the account database | 7 days |
+| Email address of a key, if you gave one | the account database | Until you delete the database. Switching a key off keeps the entry. |
+| Address, time and requested page | the logs of nginx and of the server | As long as you keep these logs. Docker keeps the last 100 MB. |
+
+There are no names, passwords or cookies.
+
+MergeSE tells nobody about its use, and stops the libraries that would do so in a job. The server only calls Hugging
+Face, for the models and datasets that people name, and Cloudflare, if you switched its check on.
+
+## What MergeSE does not do
+
+- **https.** nginx does that, with a certificate from Let's Encrypt.
+- **Scan files for viruses.** It only accepts files that hold numbers, text and tables.
+- **Separate people as strictly as different machines would.** All jobs share one container. If you need more, run
+  one server per group.
+- **Copy its data to another place.** See [Backup](DEPLOY.md#backup).
+- **Watch itself.** Let your monitoring ask `GET /api/health`.
+
+## If something happens
+
+- **The server is misused.** `MERGESE_DISABLE_ANON=1` lets only API keys in.
+  [Add it to your settings](DEPLOY.md#settings) and start the server with them; running jobs end. Visitors can reach
+  their files again as soon as you remove the setting, but not after 48 hours: then the files are deleted, as always.
+- **A key got into the wrong hands.** [Switch it off](#api-keys) with `manage_keys.py revoke`.
+- **The secret with which visitor tokens are signed may be known**, for example from a copy of your backup. Delete it
+  and start the server again. Running jobs end, and all visitors get a new, empty workspace. API keys keep working.
+
+  ```bash
+  # with Docker, in /opt/mergese
+  sudo docker compose exec mergese rm artifacts/_auth/signing.secret && sudo docker compose restart
+
+  # without Docker
+  sudo rm /opt/mergese/artifacts/_auth/signing.secret && sudo systemctl restart mergese
+  ```
+
+  If you have set `MERGESE_ARTIFACTS` or `MERGESE_AUTH_DB`, the file is next to your account database. If you have set
+  `MERGESE_AUTH_SECRET`, change that instead.
+- **You found a weakness in MergeSE.** Please do not describe it in public. If the
+  [Security page](https://github.com/srlabUsask/MergeSE/security) of the repository offers "Report a vulnerability", use
+  that. Otherwise open an issue that only asks how to reach the maintainers in private.

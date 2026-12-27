@@ -1,9 +1,4 @@
-"""Tests for the task registry and head-mismatch handling.
-
-These verify that MergeSE remains usable when merging models that target
-different SE classification tasks (e.g. clone detection + vulnerability
-detection), whose classifier heads have incompatible shapes.
-"""
+"""Tests for the task registry, the metrics, and tensors that do not fit together."""
 import sys
 from pathlib import Path
 
@@ -15,11 +10,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from mergese import (  # noqa: E402
     _compute_task_vector,
     _compute_metrics,
-    _is_classifier_head,
-    ties_merge,
-    average_merge,
 )
 import mergese_tasks  # noqa: E402
+from test_engine_fixtures import report  # noqa: E402
 
 
 # ---------------------------------------------------------------------------
@@ -45,13 +38,6 @@ def test_registry_specs_are_consistent():
             assert "code1" in t.csv_columns and "code2" in t.csv_columns
 
 
-def test_detect_input_kind():
-    assert mergese_tasks.detect_input_kind(["code1", "code2", "label"]) == "pair"
-    assert mergese_tasks.detect_input_kind(["code", "label"]) == "single"
-    with pytest.raises(ValueError):
-        mergese_tasks.detect_input_kind(["text", "label"])
-
-
 def test_pick_metric_uses_task_then_labels():
     vuln = mergese_tasks.get("vulnerability_detection")
     commit = mergese_tasks.get("commit_classification")
@@ -63,40 +49,22 @@ def test_pick_metric_uses_task_then_labels():
     assert mergese_tasks.pick_metric(None,   [0, 0, 1, 1])     == "binary"
 
 
+def test_custom_goes_by_the_classes_of_the_model(models, tmp_path):
+    """Its description said that the labels of the test data decide. They did, up to 2.0.0."""
+    rows = [row for row in (models / "multi.csv").read_text().splitlines() if not row.endswith(",2")]
+    (tmp_path / "two.csv").write_text("\n".join(rows) + "\n")
+    for model, mode in ("commit_hf", "macro"), ("vuln_hf", "binary"):
+        made = report(tmp_path, "evaluate", models / model, "--test-file", tmp_path / "two.csv", "--task", "custom")
+        assert made["mode"] == mode
+    description = mergese_tasks.get("custom").description
+    assert "binary F1 if the model has two classes, else macro F1" in description
+
+
 # ---------------------------------------------------------------------------
-# head detection
+# tensors of other shapes
 # ---------------------------------------------------------------------------
 
-def test_is_classifier_head_matches_common_patterns():
-    assert _is_classifier_head("classifier.weight")
-    assert _is_classifier_head("classifier.dense.weight")
-    assert _is_classifier_head("classifier.out_proj.bias")
-    assert _is_classifier_head("roberta.classifier.weight")
-    assert _is_classifier_head("score.weight")
-    assert _is_classifier_head("qa_outputs.weight")
-    # Encoder tensors should not match
-    assert not _is_classifier_head("encoder.layer.0.attention.self.query.weight")
-    assert not _is_classifier_head("embeddings.word_embeddings.weight")
-
-
-def test_compute_task_vector_skips_heads_when_encoder_only():
-    base = {
-        "encoder.layer.0.weight": torch.zeros(4, 4),
-        "classifier.weight":      torch.zeros(2, 4),
-    }
-    model = {
-        "encoder.layer.0.weight": torch.ones(4, 4),
-        "classifier.weight":      torch.ones(2, 4),
-    }
-    delta_full = _compute_task_vector(model, base, base.keys(), encoder_only=False)
-    delta_eo   = _compute_task_vector(model, base, base.keys(), encoder_only=True)
-    assert "encoder.layer.0.weight" in delta_full and "classifier.weight" in delta_full
-    assert "encoder.layer.0.weight" in delta_eo
-    assert "classifier.weight" not in delta_eo
-
-
-def test_compute_task_vector_drops_shape_mismatched_heads():
-    """Even with encoder_only=False, shape-mismatched heads must be skipped silently."""
+def test_compute_task_vector_leaves_out_other_shapes():
     base = {
         "encoder.weight":    torch.zeros(4, 4),
         "classifier.weight": torch.zeros(2, 4),   # binary head in base
@@ -105,32 +73,9 @@ def test_compute_task_vector_drops_shape_mismatched_heads():
         "encoder.weight":    torch.ones(4, 4),
         "classifier.weight": torch.ones(5, 4),    # 5-class head in fine-tuned model
     }
-    delta = _compute_task_vector(model, base, base.keys(), encoder_only=False)
+    delta = _compute_task_vector(model, base, base.keys())
     assert "encoder.weight" in delta
     assert "classifier.weight" not in delta
-
-
-def test_full_pipeline_with_mismatched_heads_uses_encoder_only_path():
-    """End-to-end TIES merge: 2-class + 3-class models, encoder-only."""
-    base = {
-        "encoder.weight":    torch.zeros(8, 8),
-        "classifier.weight": torch.zeros(2, 8),
-    }
-    sd_clone = {
-        "encoder.weight":    torch.randn(8, 8),
-        "classifier.weight": torch.randn(2, 8),
-    }
-    sd_commit = {
-        "encoder.weight":    torch.randn(8, 8),
-        "classifier.weight": torch.randn(3, 8),   # different shape!
-    }
-    d1 = _compute_task_vector(sd_clone,  base, base.keys(), encoder_only=True)
-    d2 = _compute_task_vector(sd_commit, base, base.keys(), encoder_only=True)
-    merged, stats = ties_merge(base, [d1, d2], [1.0, 1.0], 20.0)
-    # base's head is preserved untouched (delta excluded it)
-    assert torch.allclose(merged["classifier.weight"], base["classifier.weight"])
-    # encoder is updated
-    assert not torch.allclose(merged["encoder.weight"], base["encoder.weight"])
 
 
 # ---------------------------------------------------------------------------
@@ -145,6 +90,8 @@ def test_metrics_binary_mode():
     assert m["precision"] == pytest.approx(1.0)
     assert m["recall"]    == pytest.approx(2 / 3)
     assert m["f1"]        == pytest.approx(0.8)
+    with pytest.raises(ValueError):         # a row without an answer must not drop out unnoticed
+        _compute_metrics([0, 1, 1], [0, 1], mode="binary")
 
 
 def test_metrics_macro_mode():
@@ -158,6 +105,14 @@ def test_metrics_macro_mode():
     assert 0.0 <= m["f1"] <= 1.0
 
 
+def test_macro_f1_leaves_out_classes_that_never_occur():
+    """Like that of scikit-learn. An F1 of 0 for class 1 would pull down a model that has no row wrong."""
+    m = _compute_metrics([0, 2, 2], [0, 2, 2], mode="macro")
+    assert m["f1"] == 1.0 and m["num_classes"] == 2
+    # A class that only the model sees in the data does count.
+    assert _compute_metrics([0, 2], [0, 1], mode="macro")["f1"] == pytest.approx(1 / 3)
+
+
 def test_metrics_auto_picks_binary_for_01():
     m = _compute_metrics([0, 1, 1, 0], [0, 1, 1, 1], mode="auto")
     assert m["mode"] == "binary"
@@ -169,7 +124,7 @@ def test_metrics_auto_picks_macro_for_multiclass():
 
 
 # ---------------------------------------------------------------------------
-# B1: architecture-greedy eval must tolerate TF-era LayerNorm key names
+# architecture-greedy eval must tolerate TF-era LayerNorm key names
 # ---------------------------------------------------------------------------
 #
 # Stress testing against the deployed service showed `architecture_greedy_merge`
@@ -181,7 +136,7 @@ def test_metrics_auto_picks_macro_for_multiclass():
 
 def test_layernorm_key_remap_translates_gamma_beta():
     """Verify the normalisation path renames all gamma/beta LayerNorm keys."""
-    from mergese import _normalize_layernorm_keys
+    from mergese_models import _normalize_layernorm_keys
     old_sd = {
         "embeddings.LayerNorm.gamma": torch.ones(4),
         "embeddings.LayerNorm.beta": torch.zeros(4),
@@ -205,7 +160,7 @@ def test_layernorm_key_remap_translates_gamma_beta():
 
 def test_layernorm_key_remap_is_a_noop_for_modern_checkpoint():
     """A modern state_dict must pass through unchanged - same object, zero copy."""
-    from mergese import _normalize_layernorm_keys
+    from mergese_models import _normalize_layernorm_keys
     modern_sd = {
         "embeddings.LayerNorm.weight": torch.ones(4),
         "embeddings.LayerNorm.bias": torch.zeros(4),

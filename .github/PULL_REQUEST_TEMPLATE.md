@@ -1,11 +1,12 @@
 <!--
 Thanks for the contribution. The CI pipeline will run:
-  * ruff + pyflakes
-  * JS syntax check on frontend/app.js
+  * ruff and mypy
+  * Node tests of the page (tests/frontend) and a syntax check of frontend/js
   * presets.json schema sanity (no fs paths)
-  * pytest on Python 3.10 / 3.11 / 3.12 with coverage >= 55%
-  * wheel install smoke (if you touched packaging / server / frontend)
-  * docker build + boot (if you touched the Dockerfile / deploy)
+  * pytest on Python 3.10 to 3.14 with coverage >= 90%
+  * end-to-end tests with a real server and a real browser (tests/e2e)
+  * wheel install smoke (if you touched a file that goes into the package)
+  * docker build + boot (if you touched the Dockerfile, deploy or a file that goes into the image)
   * pip-audit + secret tripwire
 
 A green CI is required before merge; see .github/workflows/*.yml.
@@ -26,6 +27,6 @@ A green CI is required before merge; see .github/workflows/*.yml.
 - [ ] If touching the UI: hard-refreshed the browser and clicked through
 - [ ] If touching presets/data: verified the preset validator in `.github/workflows/ci.yml` still passes
 
-### Deploy note (fill if the merge needs an operator action beyond `git pull && systemctl restart`)
+### Deploy note (fill if operators have to do more than the steps under "Update" in docs/DEPLOY.md)
 
 <!-- e.g. new env var, pip install of a new dep, rsync of new checkpoints -->

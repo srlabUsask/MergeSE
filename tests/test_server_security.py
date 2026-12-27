@@ -4,83 +4,73 @@ These exercise the upload guards (pickle rejection, zip-bomb defenses) and the
 offline-worker plumbing (HF cache detection, sandbox command construction)
 without needing a running Flask server or any real checkpoints.
 """
-import importlib.util
 import io
+import json
+import re
+import struct
 import sys
+import tracemalloc
 import zipfile
-from pathlib import Path
 
 import pytest
+from werkzeug.datastructures import FileStorage
+
+from test_server_support import load_server, make_model, model_files, safetensors, upload, visitor, zipped
 
 # The server imports Flask at module load; skip this whole file gracefully if
 # the server extra isn't installed rather than erroring at collection.
 pytest.importorskip("flask")
 
-ROOT = Path(__file__).resolve().parents[1]
-
-
-def _load_app(monkeypatch, tmp_path, **env):
-    """Import server/app.py fresh with an isolated uploads/artifacts root."""
-    monkeypatch.setenv("MERGESE_UPLOADS", str(tmp_path / "uploads"))
-    monkeypatch.setenv("MERGESE_ARTIFACTS", str(tmp_path / "artifacts"))
-    for k, v in env.items():
-        monkeypatch.setenv(k, v)
-    spec = importlib.util.spec_from_file_location("mergese_app", ROOT / "server" / "app.py")
-    mod = importlib.util.module_from_spec(spec)
-    sys.modules["mergese_app"] = mod
-    spec.loader.exec_module(mod)
-    return mod
-
 
 # ---- pickle / unsafe-file rejection -----------------------------------------
 
 def test_scan_rejects_pickle_bin(monkeypatch, tmp_path):
-    app = _load_app(monkeypatch, tmp_path)
+    s = load_server(monkeypatch, tmp_path)
     d = tmp_path / "ckpt"
     d.mkdir()
     (d / "config.json").write_text("{}")
     (d / "pytorch_model.bin").write_bytes(b"\x80\x04junk")
-    err = app._scan_unsafe_files(d)
+    err = s.uploads._scan_unsafe_files(d)
     assert err and "pickle" in err.lower()
 
 
 def test_scan_rejects_code_files(monkeypatch, tmp_path):
-    app = _load_app(monkeypatch, tmp_path)
+    s = load_server(monkeypatch, tmp_path)
     d = tmp_path / "ckpt"
     d.mkdir()
     (d / "evil.py").write_text("import os; os.system('id')")
-    err = app._scan_unsafe_files(d)
+    err = s.uploads._scan_unsafe_files(d)
     assert err is not None and "code" in err.lower()
 
 
 def test_scan_allows_safetensors(monkeypatch, tmp_path):
-    app = _load_app(monkeypatch, tmp_path)
+    s = load_server(monkeypatch, tmp_path)
     d = tmp_path / "ckpt"
     d.mkdir()
     (d / "config.json").write_text("{}")
     (d / "model.safetensors").write_bytes(b"\x00" * 16)
-    assert app._scan_unsafe_files(d) is None
+    assert s.uploads._scan_unsafe_files(d) is None
 
 
 def test_validate_requires_safetensors(monkeypatch, tmp_path):
-    app = _load_app(monkeypatch, tmp_path)
+    s = load_server(monkeypatch, tmp_path)
     d = tmp_path / "ckpt"
     d.mkdir()
     (d / "config.json").write_text("{}")
     (d / "pytorch_model.bin").write_bytes(b"\x80\x04junk")
     # Even though a weights file exists, a pickle .bin must be refused.
-    err = app._validate_hf_dir(d)
+    err = s.uploads._validate_hf_dir(d)
     assert err is not None
 
 
 def test_pickle_allowed_when_opted_in(monkeypatch, tmp_path):
-    app = _load_app(monkeypatch, tmp_path, MERGESE_ALLOW_PICKLE_UPLOADS="1")
+    s = load_server(monkeypatch, tmp_path, MERGESE_ALLOW_PICKLE_UPLOADS="1")
     d = tmp_path / "ckpt"
     d.mkdir()
     (d / "config.json").write_text("{}")
     (d / "pytorch_model.bin").write_bytes(b"\x80\x04junk")
-    assert app._scan_unsafe_files(d) is None
-    assert app._validate_hf_dir(d) is None
+    assert s.uploads._scan_unsafe_files(d) is None
+    assert s.uploads._validate_hf_dir(d) is None
 
 
 # ---- zip-bomb defenses -------------------------------------------------------
@@ -95,151 +85,195 @@ def _zip_with(members):
 
 
 def test_zip_extract_blocks_traversal(monkeypatch, tmp_path):
-    app = _load_app(monkeypatch, tmp_path)
+    s = load_server(monkeypatch, tmp_path)
     zf = _zip_with([("../escape.txt", b"x")])
-    err, _ = app._safe_zip_extract(zf, tmp_path / "dest")
+    err, _ = s.uploads._safe_zip_extract(zf, tmp_path / "dest")
     assert err and "escape" in err.lower()
 
 
 def test_zip_extract_blocks_too_many_entries(monkeypatch, tmp_path):
-    app = _load_app(monkeypatch, tmp_path, MERGESE_MAX_ARCHIVE_ENTRIES="5")
+    s = load_server(monkeypatch, tmp_path, MERGESE_MAX_ARCHIVE_ENTRIES="5")
     zf = _zip_with([(f"f{i}.txt", b"x") for i in range(10)])
     dest = tmp_path / "dest"
     dest.mkdir()
-    err, _ = app._safe_zip_extract(zf, dest)
+    err, _ = s.uploads._safe_zip_extract(zf, dest)
     assert err and "many entries" in err.lower()
 
 
 def test_zip_extract_blocks_uncompressed_bomb(monkeypatch, tmp_path):
-    app = _load_app(monkeypatch, tmp_path, MERGESE_MAX_UNCOMPRESSED_BYTES="1024")
+    s = load_server(monkeypatch, tmp_path, MERGESE_MAX_UNCOMPRESSED_BYTES="1024")
     zf = _zip_with([("big.txt", b"A" * 8192)])
     dest = tmp_path / "dest"
     dest.mkdir()
-    err, _ = app._safe_zip_extract(zf, dest)
+    err, _ = s.uploads._safe_zip_extract(zf, dest)
     assert err and "limit" in err.lower()
 
 
 def test_zip_extract_accepts_normal_archive(monkeypatch, tmp_path):
-    app = _load_app(monkeypatch, tmp_path)
+    s = load_server(monkeypatch, tmp_path)
     zf = _zip_with([("config.json", b"{}"), ("model.safetensors", b"\x00" * 32)])
     dest = tmp_path / "dest"
     dest.mkdir()
-    err, extracted = app._safe_zip_extract(zf, dest)
+    err, extracted = s.uploads._safe_zip_extract(zf, dest)
     assert err is None
     assert set(extracted) == {"config.json", "model.safetensors"}
     assert (dest / "model.safetensors").exists()
+
+
+# ---- small uploads that would take much memory or time -----------------------
+
+def _only_a_table_of_contents(entries):
+    """A zip file that lists files, but holds none."""
+    table = (struct.pack("<4s4B4HL2L5H2L", b"PK\x01\x02", 20, 3, 20, 0, 0, 0, 0, 33, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0) + b"a") * entries
+    return table + struct.pack("<4sQ2H2L4Q", b"PK\x06\x06", 44, 45, 45, 0, 0, entries, entries, len(table), 0) \
+        + struct.pack("<4sLQL", b"PK\x06\x07", 0, len(table), 1) \
+        + struct.pack("<4s4H2LH", b"PK\x05\x06", 0, 0, 0xffff, 0xffff, 0xffffffff, 0xffffffff, 0)
+
+
+def test_a_zip_file_with_very_many_entries(monkeypatch, tmp_path):
+    """Python remembers every entry before anybody can count them: 100 MB of them took 900 MB of memory."""
+    s = load_server(monkeypatch, tmp_path)
+    file = FileStorage(io.BytesIO(_only_a_table_of_contents(200_000)), "model.zip")
+    tracemalloc.start()
+    try:
+        with pytest.raises(ValueError, match="too many entries"):
+            s.uploads.add_model([file], "", s.quota.Upload(None))
+        assert tracemalloc.get_traced_memory()[1] < 10 * 1024 ** 2
+    finally:
+        tracemalloc.stop()
+
+
+@pytest.mark.parametrize("parts, tensors", [(1, 100_000), (3, 20_000)], ids=["one file", "several files"])
+def test_weights_with_very_many_tensors(monkeypatch, tmp_path, parts, tensors):
+    """5 MB of upload, a table of contents of 100 MB: that took 18 seconds and 900 MB of memory. Real models have a few
+    hundred tensors."""
+    s = load_server(monkeypatch, tmp_path)
+    names = [f"model-{n}.safetensors" for n in range(parts)]
+    files = {"config.json": b'{"model_type": "roberta"}', **{name: safetensors([(f"{n:09}", [0]) for n in range(tensors)]) for name in names},
+             "model.safetensors.index.json": json.dumps({"weight_map": {name: name for name in names}}).encode()}
+    with pytest.raises(ValueError, match="tensors"):
+        s.uploads.add_model([FileStorage(io.BytesIO(zipped(files)), "model.zip")], "", s.quota.Upload(None))
+
+
+def test_a_table_with_whole_functions_for_names(monkeypatch, tmp_path):
+    """What it calls its classes is remembered until all rows were read, and that can be the wrong column."""
+    s = load_server(monkeypatch, tmp_path)
+    long, many = (b"".join(b"x,%d,%04d%s\n" % (n % 200, n, b"y" * length) for n in range(rows))
+                  for rows, length in ((400, 50_000), (4000, 1000)))
+    source = io.BytesIO(b"code,label,label_name\n" + long + many)
+    tracemalloc.start()
+    try:
+        about, _ = s.csvdata.clean_copy(source, tmp_path / "data.csv")
+        assert about["rows"] == 4400 and about["label_names"] is None
+        assert tracemalloc.get_traced_memory()[1] < 5 * 1024 ** 2
+    finally:
+        tracemalloc.stop()
+
+
+def test_json_files_have_a_limit(monkeypatch, tmp_path):
+    """20 MB of empty lists become 450 MB of memory."""
+    s = load_server(monkeypatch, tmp_path)
+    file = tmp_path / "config.json"
+    file.write_bytes(b"[" + b"[]," * 1_000_000 + b"[]]")
+    assert len(s.storage.read_json(file)) == 1_000_001
+    file.write_bytes(b"[" + b"[]," * 1_500_000 + b"[]]")
+    assert s.storage.read_json(file) is None
+
+
+@pytest.mark.parametrize("file", ["merge_report.json", "best_metrics.json", "clone_detection_config.json"])
+@pytest.mark.parametrize("content", [b"[" * 200_000, b'{"a":' * 200_000, b"[" + b"[]," * 1_500_000 + b"[]]"], ids=["lists", "objects", "large"])
+def test_files_that_describe_a_model_are_read_with_care(monkeypatch, tmp_path, file, content):
+    """Anybody can write them, and the server itself reads them, for the library."""
+    s = load_server(monkeypatch, tmp_path)
+    client = s.app.app.test_client()
+    body = zipped({**model_files(), file: content})
+    tracemalloc.start()
+    try:
+        answer = upload(client, "/api/uploads", body, "m.zip")
+        assert answer.status_code == 200 and answer.get_json()["model"]["recorded_base"] is None, answer.get_data(as_text=True)
+        assert client.get("/api/library").status_code == 200
+        assert tracemalloc.get_traced_memory()[1] < 30 * 1024 ** 2
+    finally:
+        tracemalloc.stop()
 
 
 # ---- offline-worker plumbing -------------------------------------------------
 
 def test_hf_cache_detection(monkeypatch, tmp_path):
     cache = tmp_path / "hf"
-    snap = cache / "hub" / "models--org--model" / "snapshots" / "abc"
-    snap.mkdir(parents=True)
-    (snap / "config.json").write_text("{}")
-    app = _load_app(monkeypatch, tmp_path, HF_HOME=str(cache))
-    assert app._hf_id_is_cached("org/model") is True
-    assert app._hf_id_is_cached("org/not-there") is False
+    make_model(cache / "hub" / "models--org--model" / "snapshots" / "abc")
+    half = cache / "hub" / "models--org--half" / "snapshots" / "abc"
+    half.mkdir(parents=True)
+    (half / "config.json").write_text("{}")
+    s = load_server(monkeypatch, tmp_path, HF_HOME=str(cache))
+    assert s.hub.cached("org/model") is not None
+    assert s.hub.cached("org/not-there") is None
+    # A download that stopped before the weights arrived is not a model yet.
+    assert s.hub.cached("org/half") is None
+    index = half / "model.safetensors.index.json"
+    index.write_text(json.dumps({"weight_map": {"a": "model-1.safetensors", "b": "model-2.safetensors"}}))
+    (half / "model-1.safetensors").write_bytes(b"x")
+    assert s.hub.cached("org/half") is None
+    (half / "model-2.safetensors").write_bytes(b"x")
+    assert s.hub.cached("org/half") is not None
+    index.write_text("{}")
+    assert s.hub.cached("org/half") is None
 
 
-def test_cmd_needs_network_flags_uncached_id(monkeypatch, tmp_path):
+def _asked(s, monkeypatch, *refs):
+    """What the Hub is asked about when a job uses these models: [(name, is there a copy here)]. None: nothing at all."""
+    asked = []
+
+    def ask_hub(job, out, wanted):
+        asked.append([(item["model"], item["kept"]) for item in wanted])
+        return [{"path": str(tmp / "somewhere"), "version": "1" * 40, "public": True, "notes": []} for _ in wanted]
+
+    job = s.jobs.Job(id="0" * 12, kind="merge", sources=[s.refs.model_source(r, None) for r in refs])
+    job.folder.mkdir(exist_ok=True)
+    tmp = job.folder
+    monkeypatch.setattr(s.worker, "_ask_hub", ask_hub)
+    s.worker._fetch(job, s.worker._Output(job))
+    assert len(asked) <= 1
+    return asked[0] if asked else None
+
+
+def test_only_names_of_the_hub_need_the_network(monkeypatch, tmp_path):
     cache = tmp_path / "hf"
-    (cache / "hub" / "models--org--cached" / "snapshots" / "s").mkdir(parents=True)
-    app = _load_app(monkeypatch, tmp_path, HF_HOME=str(cache))
-    # A cached id needs no network; an uncached one does.
-    assert app._cmd_needs_network(["merge", "org/cached", "--base", "org/cached"]) is False
-    assert app._cmd_needs_network(["merge", "org/uncached"]) is True
+    make_model(cache / "hub" / "models--org--cached" / "snapshots" / "s")
+    s = load_server(monkeypatch, tmp_path, HF_HOME=str(cache), MERGESE_ALLOW_LOCAL_PATHS="1")
+    # The Hub is asked about a cached one, too: there may be a newer version.
+    assert _asked(s, monkeypatch, "org/cached", "org/cached") == [("org/cached", True)]
+    assert _asked(s, monkeypatch, "org/uncached") == [("org/uncached", False)]
+    # An id without an owner is a Hub model, too.
+    assert _asked(s, monkeypatch, "bert-base-uncased") == [("bert-base-uncased", False)]
     # Absolute local paths never count as network.
-    assert app._cmd_needs_network(["merge", str(tmp_path), "--flag"]) is False
+    assert _asked(s, monkeypatch, str(make_model(tmp_path / "local"))) is None
+    assert _asked(s, monkeypatch, "org/uncached-a", "org/cached", str(tmp_path / "local"), "org/uncached-b", "org/uncached-a") == [
+        ("org/uncached-a", False), ("org/cached", True), ("org/uncached-b", False)]
 
 
-def test_uncached_hf_ids_in_cmd_dedupes_and_skips_locals(monkeypatch, tmp_path):
+def test_a_server_without_downloads_asks_nobody(monkeypatch, tmp_path):
     cache = tmp_path / "hf"
-    (cache / "hub" / "models--org--cached" / "snapshots" / "s").mkdir(parents=True)
-    app = _load_app(monkeypatch, tmp_path, HF_HOME=str(cache))
-    local = tmp_path / "a_local_model"; local.mkdir()
-    cmd = [
-        "merge",
-        "org/cached",            # cached -> skip
-        "org/uncached-a",        # include
-        "org/uncached-b",        # include
-        "org/uncached-a",        # duplicate -> skip
-        str(local),              # absolute path exists -> skip
-        "--flag",                # flag -> skip
-    ]
-    assert app._uncached_hf_ids_in_cmd(cmd) == ["org/uncached-a", "org/uncached-b"]
+    make_model(cache / "hub" / "models--org--cached" / "snapshots" / "s")
+    s = load_server(monkeypatch, tmp_path, HF_HOME=str(cache), HF_HUB_OFFLINE="1")
+    assert _asked(s, monkeypatch, "org/cached") is None
+    with pytest.raises(s.worker._Failed, match="org/removed is not on this server"):
+        _asked_after_it_was_accepted(s, monkeypatch, "org/removed")
 
 
-def test_prefetch_rejects_oversized_model(monkeypatch, tmp_path):
-    """A visitor cannot steer the operator into downloading a 50 GB llama by
-    typing its id into the merge form. The size cap stops the fetch before
-    any bytes land on disk."""
-    app = _load_app(monkeypatch, tmp_path,
-                    HF_HOME=str(tmp_path / "hf"),
-                    MERGESE_HF_PREFETCH_MAX_BYTES="1048576")  # 1 MB cap
-
-    # Pretend the Hub says the model is 100 MB total across two files.
-    class _FakeFile:
-        def __init__(self, size): self.size = size
-    class _FakeInfo:
-        siblings = [_FakeFile(50 * 1024 * 1024), _FakeFile(50 * 1024 * 1024)]
-    class _FakeApi:
-        def model_info(self, hf_id, files_metadata=False): return _FakeInfo()
-
-    # Stub out the HF Hub module so no network is reached.
-    import types
-    hub = types.ModuleType("huggingface_hub")
-    hub.HfApi = lambda: _FakeApi()
-    hub.snapshot_download = lambda *a, **kw: pytest.fail(
-        "snapshot_download must NOT be called when the size cap is exceeded")
-    monkeypatch.setitem(sys.modules, "huggingface_hub", hub)
-
-    buf = io.BytesIO()
-    with pytest.raises(ValueError) as ei:
-        app._prefetch_hf_id("huge/model", buf)
-    msg = str(ei.value).lower()
-    assert "refusing" in msg and "huge/model" in msg
-
-
-def test_prefetch_downloads_when_within_cap(monkeypatch, tmp_path):
-    app = _load_app(monkeypatch, tmp_path,
-                    HF_HOME=str(tmp_path / "hf"),
-                    MERGESE_HF_PREFETCH_MAX_BYTES=str(10 * 1024 * 1024))  # 10 MB cap
-
-    class _FakeFile:
-        def __init__(self, size): self.size = size
-    class _FakeInfo:
-        siblings = [_FakeFile(1024)]  # 1 KB total, well under cap
-    class _FakeApi:
-        def model_info(self, hf_id, files_metadata=False): return _FakeInfo()
-    called = {}
-    def _dl(hf_id, *a, **kw):
-        called["id"] = hf_id
-        return "/some/snapshot/path"
-    import types
-    hub = types.ModuleType("huggingface_hub")
-    hub.HfApi = lambda: _FakeApi()
-    hub.snapshot_download = _dl
-    monkeypatch.setitem(sys.modules, "huggingface_hub", hub)
-
-    buf = io.BytesIO()
-    local_path = app._prefetch_hf_id("org/tiny", buf)
-    # The returned path is what the caller rewrites the worker's cmd to use.
-    assert local_path == "/some/snapshot/path"
-    assert called["id"] == "org/tiny"
-    # Progress is written to the log so visitors can watch it stream.
-    log = buf.getvalue().decode()
-    assert "looking up org/tiny" in log
-    assert "downloading org/tiny" in log
-    assert "/some/snapshot/path" in log
+def _asked_after_it_was_accepted(s, monkeypatch, ref):
+    """The same for a model that vanished while the job was waiting."""
+    monkeypatch.setattr(s.refs, "model_source", lambda ref, owner: s.refs.Source(ref, ref, "x", hub_model=ref))
+    return _asked(s, monkeypatch, ref)
 
 
 def test_build_worker_uses_stripped_env_and_job_dir(monkeypatch, tmp_path):
-    app = _load_app(monkeypatch, tmp_path)
+    s = load_server(monkeypatch, tmp_path)
     # A secret in the server env must NOT reach the worker.
     monkeypatch.setenv("MERGESE_DB_PASSWORD", "supersecret")
-    job = app.Job(id="testjob", cmd=["/bin/echo", "hi"], kind="merge")
-    (app.ARTIFACTS_ROOT / "testjob").mkdir(parents=True, exist_ok=True)
+    job = s.jobs.Job(id="testjob", kind="merge")
+    (s.config.ARTIFACTS_ROOT / "testjob").mkdir(parents=True, exist_ok=True)
+    s.library.version(), s.library.tasks()      # the server asks for these when it starts, with processes of its own
 
     captured = {}
 
@@ -250,67 +284,73 @@ def test_build_worker_uses_stripped_env_and_job_dir(monkeypatch, tmp_path):
             captured["cwd"] = kw.get("cwd")
             self.pid = 1234
 
-    monkeypatch.setattr(app.subprocess, "Popen", _FakePopen)
-    devnull = io.BytesIO()
-    app._build_worker(job, devnull)
+    monkeypatch.setattr(s.worker.subprocess, "Popen", _FakePopen)
+    s.worker._build_worker(job, ["/bin/echo", "hi"])
 
     assert "MERGESE_DB_PASSWORD" not in captured["env"]
     assert captured["env"]["HOME"].endswith("/testjob/home")
     assert captured["cwd"].endswith("/testjob")
     # When the host supports a netns, the command is wrapped with unshare.
-    if app.NETNS_OK:
-        assert captured["cmd"][0] == app._UNSHARE_BIN
+    if s.worker.NETNS_OK:
+        assert captured["cmd"][0] == s.worker._UNSHARE_BIN
         assert "-rn" in captured["cmd"]
 
 
 def test_cached_hf_snapshot_path_resolves_refs_main(monkeypatch, tmp_path):
-    """`_cached_hf_snapshot_path` must resolve a cached id by reading refs/main
+    """`hub.cached` must resolve a cached id by reading refs/main
     and returning the matching snapshot. Needed because loading an HF id
     directly offline is unreliable across transformers versions - we always
     hand the worker the resolved path."""
     cache = tmp_path / "hf"
     model = cache / "hub" / "models--org--mini"
     rev = "deadbeef" * 4
-    (model / "snapshots" / rev).mkdir(parents=True)
+    make_model(model / "snapshots" / rev)
+    make_model(model / "snapshots" / "an-older-one")
     (model / "refs").mkdir()
     (model / "refs" / "main").write_text(rev)
-    app = _load_app(monkeypatch, tmp_path, HF_HOME=str(cache))
-    assert app._cached_hf_snapshot_path("org/mini") == str(model / "snapshots" / rev)
+    s = load_server(monkeypatch, tmp_path, HF_HOME=str(cache))
+    assert s.hub.cached("org/mini") == model / "snapshots" / rev
     # Unknown id -> None
-    assert app._cached_hf_snapshot_path("org/not-cached") is None
+    assert s.hub.cached("org/not-cached") is None
 
 
 def test_rewrite_hf_ids_to_local_paths(monkeypatch, tmp_path):
     cache = tmp_path / "hf"
     model = cache / "hub" / "models--org--cached"
     rev = "abc1234567890abc"
-    (model / "snapshots" / rev).mkdir(parents=True)
+    make_model(model / "snapshots" / rev)
     (model / "refs").mkdir()
     (model / "refs" / "main").write_text(rev)
-    app = _load_app(monkeypatch, tmp_path, HF_HOME=str(cache))
-    local_abs = str(tmp_path / "already_a_path"); Path(local_abs).mkdir()
-    cmd = [
+    s = load_server(monkeypatch, tmp_path, HF_HOME=str(cache), MERGESE_ALLOW_LOCAL_PATHS="1")
+    cached, local = (s.refs.model_source(ref, None) for ref in ("org/cached", str(make_model(tmp_path / "already_here"))))
+    job = s.jobs.Job(id="0" * 12, kind="merge", args=[(None, cached), (None, local), ("--trim-percentile", "20")],
+                     sources=[cached, local])
+    job.folder.mkdir()
+    out = s.worker._Output(job)
+    monkeypatch.setattr(s.worker, "_ask_hub", lambda job, out, wanted: [
+        {"problem": "Hugging Face could not be reached.", "use_kept": item["kept"], "for_operator": False} for item in wanted])
+    [note], versions = s.worker._fetch(job, out)
+    assert "copy of org/cached that was here already" in note and versions == {"org/cached": rev}
+    command = s.worker._command(job, s.worker._arguments(job, out))
+    assert command[len(s.config.MERGESE_BIN):] == [
         "merge",
-        "org/cached",         # -> rewrite to local snapshot
-        "org/not-cached",     # -> leave as id (caller will refuse later)
-        local_abs,            # -> leave: absolute path
-        "--trim-percentile",  # -> leave: flag
-        "20",                 # -> leave: numeric literal, no slash
+        "--trim-percentile=20",             # a number stays a number
+        f"--json-out={job.result_path}",
+        "--",
+        str(model / "snapshots" / rev),     # an id becomes its local snapshot
+        "in/already_here",                  # a folder of this server gets a name without its path
     ]
-    out = app._rewrite_hf_ids_to_local_paths(cmd)
-    assert out == [
-        "merge",
-        str(model / "snapshots" / rev),
-        "org/not-cached",
-        local_abs,
-        "--trim-percentile",
-        "20",
-    ]
+    # Not there and not to be had: say so rather than let the tool look for it.
+    job = s.jobs.Job(id="1" * 12, kind="merge", sources=[s.refs.model_source("org/not-cached", None), cached])
+    job.folder.mkdir()
+    with pytest.raises(s.worker._Failed, match="Hugging Face could not be reached"):
+        s.worker._fetch(job, s.worker._Output(job))
 
 
-# ---- B11: ONNX preflight now covers onnx AND onnxscript ---------------------
+# ---- ONNX preflight now covers onnx AND onnxscript ---------------------
 
-def test_cmd_export_preflights_both_onnx_deps(monkeypatch, tmp_path):
+@pytest.mark.parametrize("missing", ["onnx", "onnxscript"])
+def test_cmd_export_preflights_both_onnx_deps(monkeypatch, tmp_path, missing):
     """A missing `onnx` OR `onnxscript` package must raise a short Click
     UsageError up front, not a 30-line torch traceback. Each is pre-flighted
     independently."""
@@ -323,26 +363,17 @@ def test_cmd_export_preflights_both_onnx_deps(monkeypatch, tmp_path):
     (model_dir / "config.json").write_text('{"model_type":"bert"}')
     (model_dir / "model.safetensors").write_bytes(b"\x00" * 16)
 
-    # Simulate missing onnxscript. onnx is installed in the test env; blocking
-    # its import proves the preflight catches it. Same technique for onnxscript.
-    import builtins
-    orig = builtins.__import__
-    def _block(name, *a, **kw):
-        if name == "onnxscript":
-            raise ImportError("simulated: onnxscript not installed")
-        return orig(name, *a, **kw)
-    monkeypatch.setattr(builtins, "__import__", _block)
+    monkeypatch.setitem(sys.modules, missing, None)     # as if it were not installed
     r = runner.invoke(cli, [
         "export", str(model_dir),
         "--format", "onnx",
         "--output", str(tmp_path / "out.onnx"),
     ])
     assert r.exit_code != 0
-    out = (r.output + str(r.exception)).lower()
-    assert "onnxscript" in out
+    assert re.search(rf"Error: ONNX export needs the Python package.* pip install .*\b{missing}\b", r.output), r.output
 
 
-# ---- B6: job endpoints must auth BEFORE JOBS.get() --------------------------
+# ---- job endpoints must auth BEFORE JOBS.get() --------------------------
 #
 # Stress testing showed an unauthenticated caller could tell existing from
 # nonexistent job IDs by the 401-vs-404 split. The handler now authenticates
@@ -350,9 +381,9 @@ def test_cmd_export_preflights_both_onnx_deps(monkeypatch, tmp_path):
 
 @pytest.mark.parametrize("suffix", ["", "/log", "/result", "/stream", "/download"])
 def test_job_endpoints_401_without_auth_regardless_of_id(monkeypatch, tmp_path, suffix):
-    app = _load_app(monkeypatch, tmp_path, MERGESE_REQUIRE_AUTH="1",
+    s = load_server(monkeypatch, tmp_path, MERGESE_REQUIRE_AUTH="1",
                     MERGESE_ADMIN_TOKEN="t")
-    client = app.app.test_client()
+    client = s.app.app.test_client()
     r_missing  = client.get(f"/api/jobs/does-not-exist{suffix}")
     r_random   = client.get(f"/api/jobs/{'f' * 12}{suffix}")
     # Both must be 401 (not a 404-vs-401 oracle). We don't assert the body
@@ -363,19 +394,19 @@ def test_job_endpoints_401_without_auth_regardless_of_id(monkeypatch, tmp_path, 
 
 
 def test_job_cancel_401_without_auth(monkeypatch, tmp_path):
-    app = _load_app(monkeypatch, tmp_path, MERGESE_REQUIRE_AUTH="1",
+    s = load_server(monkeypatch, tmp_path, MERGESE_REQUIRE_AUTH="1",
                     MERGESE_ADMIN_TOKEN="t")
-    client = app.app.test_client()
+    client = s.app.app.test_client()
     r = client.post("/api/jobs/does-not-exist/cancel")
     assert r.status_code == 401, r.get_data(as_text=True)
 
 
-# ---- B5: CORS whitelist (no Origin reflection) ------------------------------
+# ---- CORS whitelist (no Origin reflection) ------------------------------
 
 def test_cors_rejects_unknown_origin(monkeypatch, tmp_path):
-    app = _load_app(monkeypatch, tmp_path, MERGESE_REQUIRE_AUTH="1",
+    s = load_server(monkeypatch, tmp_path, MERGESE_REQUIRE_AUTH="1",
                     MERGESE_ADMIN_TOKEN="t")
-    client = app.app.test_client()
+    client = s.app.app.test_client()
     r = client.get("/api/health", headers={"Origin": "https://evil.example"})
     # Flask-CORS omits Access-Control-Allow-Origin when the origin isn't on
     # the whitelist. The one case it DOES set it to is the allowed origin.
@@ -384,19 +415,71 @@ def test_cors_rejects_unknown_origin(monkeypatch, tmp_path):
 
 
 def test_cors_accepts_official_origin(monkeypatch, tmp_path):
-    app = _load_app(monkeypatch, tmp_path, MERGESE_REQUIRE_AUTH="1",
+    s = load_server(monkeypatch, tmp_path, MERGESE_REQUIRE_AUTH="1",
                     MERGESE_ADMIN_TOKEN="t")
-    client = app.app.test_client()
+    client = s.app.app.test_client()
     r = client.get("/api/health", headers={"Origin": "https://mergese.usask.ca"})
     assert r.headers.get("Access-Control-Allow-Origin") == "https://mergese.usask.ca"
 
 
-# ---- P0-B: malformed zip -> 400, not 500 ------------------------------------
+@pytest.mark.parametrize("origin, site", [
+    ("http://some-page.example", "cross-site"), ("http://localhost:3000", "same-site"), ("null", "cross-site"),
+    (None, "cross-site")])
+def test_other_web_pages_cannot_change_anything(monkeypatch, tmp_path, origin, site):
+    """Without sign-in, nobody needs a token. A page that a researcher had open in Firefox or Safari could start jobs and
+    store files on their computer."""
+    s = load_server(monkeypatch, tmp_path)
+    client, asked = s.app.app.test_client(), {"Sec-Fetch-Site": site, **({"Origin": origin} if origin else {})}
+    model = upload(client, "/api/uploads", zipped(model_files()), "mine.zip").get_json()["ref"]
+    for answer in (client.post("/api/inspect", data=json.dumps({"models": [model] * 2}), headers=asked),
+                   upload(client, "/api/datasets", b"code,label\nx,1\n", "rows.csv", headers=asked),
+                   client.delete(model.replace("upload://", "/api/uploads/"), headers=asked)):
+        assert answer.status_code == 403 and "web page at another address" in answer.get_json()["error"]
+    library = client.get("/api/library").get_json()
+    assert [u["ref"] for u in library["uploads"]] == [model] and not library["datasets"]["uploads"] and not s.jobs.JOBS
+
+
+def test_a_link_on_another_web_page_opens_mergese(monkeypatch, tmp_path):
+    """Only changes are refused, or people who follow a link from a paper or a search would see an error."""
+    client = load_server(monkeypatch, tmp_path).app.app.test_client()
+    for address in ("/", "/js/main.js", "/api/health", "/api/library"):
+        assert client.get(address, headers={"Sec-Fetch-Site": "cross-site"}).status_code == 200
+
+
+@pytest.mark.parametrize("setting", ["https://Tools.Example.edu/, https://other.example", "https://tools.example.edu:443", "*"])
+def test_who_else_can_change_something(monkeypatch, tmp_path, setting):
+    s = load_server(monkeypatch, tmp_path, MERGESE_CORS_ORIGINS=setting)
+    client = s.app.app.test_client()
+    for asked in ({},                                                                       # programs do not say it
+                  {"Origin": "http://localhost", "Sec-Fetch-Site": "same-origin"},          # the page of this server
+                  {"Origin": "https://mergese.usask.ca", "Sec-Fetch-Site": "cross-site"},   # those that may read, too
+                  {"Origin": "http://localhost:5173", "Sec-Fetch-Site": "cross-site"},
+                  {"Origin": "https://tools.example.edu", "Sec-Fetch-Site": "cross-site"}):
+        answer = upload(client, "/api/datasets", b"code,label\nx,1\n", "rows.csv", headers=asked)
+        assert answer.status_code == 200, (asked, answer.get_data(as_text=True))
+        if asked.get("Sec-Fetch-Site") == "cross-site":
+            assert answer.headers["Access-Control-Allow-Origin"] == asked["Origin"]
+
+
+def test_a_page_whose_name_leads_here_is_a_new_visitor(monkeypatch, tmp_path):
+    """The browser takes MergeSE for a part of that page. So with sign-in it can ask for a token, like everybody."""
+    make_model(tmp_path / "ckpts" / "a")
+    s = load_server(monkeypatch, tmp_path, MERGESE_REQUIRE_AUTH=1, MERGESE_CHECKPOINTS=tmp_path / "ckpts")
+    client, me = visitor(s)
+    assert upload(client, "/api/uploads", zipped(model_files()), "mine.zip", headers=me).status_code == 200
+    page = {"Origin": "http://some-page.example", "Sec-Fetch-Site": "same-origin", "Host": "some-page.example"}
+    page["Authorization"] = f"Bearer {client.post('/api/v1/anon-token', headers=page).get_json()['token']}"
+    library = client.get("/api/library", headers=page).get_json()
+    assert [m["ref"] for m in library["server"]] == ["server://a"] and not library["uploads"]
+    assert client.post("/api/export", headers=page, json={"model": "server://a"}).status_code == 202
+
+
+# ---- malformed zip -> 400, not 500 ------------------------------------
 
 def test_malformed_zip_upload_returns_400(monkeypatch, tmp_path):
     """A client posting non-zip bytes under 'file' used to return 500; now 400."""
-    app = _load_app(monkeypatch, tmp_path)  # auth disabled: single-tenant mode
-    client = app.app.test_client()
+    s = load_server(monkeypatch, tmp_path)  # auth disabled: single-tenant mode
+    client = s.app.app.test_client()
     # 'this is not a zip' - no PK\x03\x04 magic
     r = client.post(
         "/api/uploads",
@@ -412,18 +495,19 @@ def test_bad_crc_zip_upload_returns_400(monkeypatch, tmp_path):
     """A zip with an intact central directory but corrupted member body must
     still return 400 (not 500). The CRC failure fires during extraction, not
     opening - the previous fix only covered the opening path."""
-    app = _load_app(monkeypatch, tmp_path)
+    s = load_server(monkeypatch, tmp_path)
     # Build a legal ZIP with STORED compression, then flip a byte in the
     # stored file data so the CRC header no longer matches the content.
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_STORED) as zf:
         zf.writestr("config.json", '{"model_type": "bert"}')
+        zf.writestr("model.safetensors", safetensors())
     raw = bytearray(buf.getvalue())
     # The stored file bytes begin after the local file header (30B fixed +
     # filename). "config.json" is 11 chars, so the content starts at byte 41.
     # Flip the first byte of the content.
     raw[41] ^= 0xFF
-    client = app.app.test_client()
+    client = s.app.app.test_client()
     r = client.post(
         "/api/uploads",
         data={"file": (io.BytesIO(bytes(raw)), "bad-crc.zip")},
@@ -437,25 +521,23 @@ def test_bad_crc_zip_upload_returns_400(monkeypatch, tmp_path):
 
 def test_sse_cap_clamps_override_to_pool_size(monkeypatch, tmp_path):
     """Setting MERGESE_MAX_SSE_STREAMS higher than the thread pool minus two
-    gets clamped so non-stream requests always have a thread. Round-two
-    retest flagged that the default used GUNICORN_THREADS instead of the
-    MERGESE_THREADS the deployment uses."""
-    app = _load_app(monkeypatch, tmp_path,
+    gets clamped so non-stream requests always have a thread."""
+    s = load_server(monkeypatch, tmp_path,
                     MERGESE_THREADS="8",
                     MERGESE_MAX_SSE_STREAMS="100")
-    assert app.MAX_SSE_STREAMS == 6, \
-        f"expected clamp to threads-2=6, got {app.MAX_SSE_STREAMS}"
+    assert s.config.MAX_SSE_STREAMS == 6, \
+        f"expected clamp to threads-2=6, got {s.config.MAX_SSE_STREAMS}"
 
 
 def test_sse_cap_default_tracks_mergese_threads(monkeypatch, tmp_path):
     """The default cap must follow MERGESE_THREADS, not GUNICORN_THREADS,
     because deploy/gunicorn.conf.py reads MERGESE_THREADS."""
-    app = _load_app(monkeypatch, tmp_path, MERGESE_THREADS="8")
-    assert app.MAX_SSE_STREAMS == 6, \
-        f"default should be threads-2=6, got {app.MAX_SSE_STREAMS}"
+    s = load_server(monkeypatch, tmp_path, MERGESE_THREADS="8")
+    assert s.config.MAX_SSE_STREAMS == 6, \
+        f"default should be threads-2=6, got {s.config.MAX_SSE_STREAMS}"
 
 
-# ---- P0-C: list/delete race ------------------------------------------------
+# ---- list/delete race ------------------------------------------------
 
 def test_list_tolerates_deleted_entries(monkeypatch, tmp_path):
     """Simulate a child dir disappearing between iterdir() and stat().
@@ -464,9 +546,9 @@ def test_list_tolerates_deleted_entries(monkeypatch, tmp_path):
     listing endpoints must themselves tolerate FileNotFoundError. We call
     them directly on a root containing a dir that we rmdir() mid-iteration.
     """
-    app = _load_app(monkeypatch, tmp_path)
+    s = load_server(monkeypatch, tmp_path)
     import shutil
-    # _load_app seeds MERGESE_UPLOADS at tmp_path/uploads, so use a sibling.
+    # load_server seeds MERGESE_UPLOADS at tmp_path/uploads, so use a sibling.
     root = tmp_path / "race_scratch"
     root.mkdir()
     (root / "a").mkdir()
@@ -475,78 +557,62 @@ def test_list_tolerates_deleted_entries(monkeypatch, tmp_path):
     (root / "b" / "data.txt").write_text("y")
 
     # Baseline: both appear.
-    entries = app._safe_sorted_by_mtime(root)
+    entries = s.storage._safe_sorted_by_mtime(root)
     assert len(entries) == 2
 
     # Delete one, call again - no exception.
     shutil.rmtree(root / "a")
-    entries = app._safe_sorted_by_mtime(root)
+    entries = s.storage._safe_sorted_by_mtime(root)
     assert len(entries) == 1
 
     # Delete the root itself (extreme case). Returns [].
     shutil.rmtree(root)
-    assert app._safe_sorted_by_mtime(root) == []
+    assert s.storage._safe_sorted_by_mtime(root) == []
 
 
-# ---- P0-D: SSE semaphore caps concurrent streams ---------------------------
+# ---- SSE semaphore caps concurrent streams ---------------------------
 
 def test_sse_stream_cap_rejects_overflow_with_429(monkeypatch, tmp_path):
     """When the SSE semaphore is exhausted, further /stream requests get 429."""
     # Set a tiny cap so we can exhaust it synchronously.
-    app = _load_app(monkeypatch, tmp_path, MERGESE_REQUIRE_AUTH="0",
+    s = load_server(monkeypatch, tmp_path, MERGESE_REQUIRE_AUTH="0",
                     MERGESE_MAX_SSE_STREAMS="1")
 
     # Seed JOBS with a fake running job that has a log file.
-    log = tmp_path / "job.log"
-    log.write_text("hello\n")
     jid = "deadbeef1234"
+    job = s.jobs.Job(id=jid, kind="merge", status="running")
+    job.folder.mkdir()
+    job.log_path.write_text("hello\n")
 
-    class _StubJob:
-        id = jid
-        kind = "merge"
-        status = "running"
-        exit_code = None
-        log_path = log
-        owner = None
-
-    with app.JOBS_LOCK:
-        app.JOBS[jid] = _StubJob()
+    with s.jobs.JOBS_LOCK:
+        s.jobs.JOBS[jid] = job
 
     # Take the single slot without consuming the generator.
-    assert app._SSE_SEM.acquire(blocking=False)
+    assert s.web._LONG.acquire(blocking=False)
 
     try:
-        client = app.app.test_client()
+        client = s.app.app.test_client()
         r = client.get(f"/api/jobs/{jid}/stream")
         assert r.status_code == 429, r.get_data(as_text=True)
         body = r.get_json() or {}
         assert "too many open log streams" in body.get("error", "")
     finally:
-        app._SSE_SEM.release()
+        s.web._LONG.release()
 
 
-# ---- P0-A: download refused for pending jobs -------------------------------
+# ---- download refused for pending jobs -------------------------------
 
 def test_download_refused_when_job_not_done(monkeypatch, tmp_path):
     """A download request for a non-completed job must return 409, not stream
     an empty zip that gets cached."""
-    app = _load_app(monkeypatch, tmp_path, MERGESE_REQUIRE_AUTH="0")
+    s = load_server(monkeypatch, tmp_path, MERGESE_REQUIRE_AUTH="0")
 
     jid = "f00dbabe4321"
 
-    class _StubJob:
-        id = jid
-        kind = "merge"
-        status = "running"
-        exit_code = None
-        finished_at = None
-        log_path = tmp_path / "no.log"
-        owner = None
+    with s.jobs.JOBS_LOCK:
+        s.jobs.JOBS[jid] = s.jobs.Job(id=jid, kind="merge", status="running")
 
-    with app.JOBS_LOCK:
-        app.JOBS[jid] = _StubJob()
-
-    client = app.app.test_client()
+    client = s.app.app.test_client()
     r = client.get(f"/api/jobs/{jid}/download")
     assert r.status_code == 409, r.get_data(as_text=True)
     body = r.get_json() or {}

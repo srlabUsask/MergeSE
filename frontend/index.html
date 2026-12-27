@@ -1,534 +1,220 @@
 <!doctype html>
 <html lang="en">
 <head>
-<meta charset="utf-8" />
-<meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>MergeSE - Model Merging for Software Engineering</title>
-<meta name="description" content="Post-hoc model merging for software-engineering models. TIES, DARE-TIES, and task-vector averaging on fine-tuned HuggingFace checkpoints." />
-<link rel="icon" href="favicon.svg" type="image/svg+xml" />
-<link rel="stylesheet" href="styles.css" />
-<!-- Cloudflare Turnstile (bot challenge). Only renders when the server has
-     auth enabled; harmless to load otherwise. -->
-<script src="https://challenges.cloudflare.com/turnstile/v0/api.js" async defer></script>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MergeSE: merge fine-tuned code models</title>
+<meta name="description" content="Merge fine-tuned code models such as CodeBERT and UniXcoder into one without training data, score the result on labelled code, and download it.">
+<meta property="og:title" content="MergeSE: merge fine-tuned code models">
+<meta property="og:description" content="Merge fine-tuned code models into one without training data, score the result, and download it.">
+<meta name="color-scheme" content="light dark">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="preload" href="fonts/public-sans-latin.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="mergese.css">
+<link rel="modulepreload" href="js/access.js">
+<link rel="modulepreload" href="js/add.js">
+<link rel="modulepreload" href="js/api.js">
+<link rel="modulepreload" href="js/dom.js">
+<link rel="modulepreload" href="js/files.js">
+<link rel="modulepreload" href="js/format.js">
+<link rel="modulepreload" href="js/graph.js">
+<link rel="modulepreload" href="js/main.js">
+<link rel="modulepreload" href="js/parts.js">
+<link rel="modulepreload" href="js/picker.js">
+<link rel="modulepreload" href="js/rules.js">
+<link rel="modulepreload" href="js/store.js">
+<link rel="modulepreload" href="js/view-evaluate.js">
+<link rel="modulepreload" href="js/view-library.js">
+<link rel="modulepreload" href="js/view-merge.js">
+<link rel="modulepreload" href="js/view-results.js">
+<link rel="modulepreload" href="js/words.js">
+<script type="module" src="js/main.js"></script>
 </head>
 <body>
+<a class="skip" href="#main">Skip to the content</a>
 
-<!-- Auth gate: shown only when the server requires authentication. Blocks the
-     app until the visitor passes the bot challenge (or supplies an API key). -->
-<div id="authGate" class="auth-gate" hidden>
-  <div class="auth-card">
-    <div class="auth-title">Verify you're human</div>
-    <p class="auth-sub">Complete the quick check to use MergeSE. This keeps the
-       free service available to everyone and gives you a private workspace.</p>
-    <div id="turnstileBox"></div>
-    <div id="authGateMsg" class="auth-msg"></div>
-    <details class="auth-key">
-      <summary>Have an API key?</summary>
-      <div class="auth-key-row">
-        <input id="apiKeyInput" type="password" placeholder="mse_live_..." autocomplete="off" />
-        <button id="apiKeyBtn" type="button" class="btn btn-primary btn-sm">Use key</button>
-      </div>
-    </details>
-  </div>
-</div>
-
-<header class="topbar">
-  <div class="brand">
-    <svg class="logo" viewBox="0 0 64 64" aria-hidden="true">
-      <defs>
-        <linearGradient id="lg" x1="0" y1="0" x2="1" y2="1">
-          <stop offset="0%" stop-color="#7c5cff"/>
-          <stop offset="100%" stop-color="#22d3ee"/>
-        </linearGradient>
-      </defs>
-      <circle cx="20" cy="32" r="12" fill="none" stroke="url(#lg)" stroke-width="3"/>
-      <circle cx="44" cy="32" r="12" fill="none" stroke="url(#lg)" stroke-width="3"/>
-      <path d="M20 32 L44 32" stroke="url(#lg)" stroke-width="3" stroke-linecap="round"/>
-      <circle cx="32" cy="32" r="3" fill="#22d3ee"/>
-    </svg>
-    <div>
-      <div class="title">MergeSE</div>
-      <div class="subtitle">Post-hoc model merging for software engineering</div>
-    </div>
-  </div>
-  <!-- Below 600px the full menu collapses behind this toggle (CSS). The
-       details element gives us a native disclosure with no JavaScript. -->
-  <details class="nav-mobile">
-    <summary aria-label="Open menu">Menu</summary>
-  </details>
-  <nav>
-    <a href="#library">Library</a>
-    <a href="#inspect">Inspect</a>
-    <a href="#merge">Merge</a>
-    <a href="#evaluate">Evaluate</a>
-    <a href="#export">Export</a>
-    <a href="#jobs">Jobs</a>
-    <a href="#docs">Docs</a>
-    <a href="#jobs" id="runningPill" class="running-pill" hidden>
-      <span class="spin"></span>
-      <span id="runningPillText">0 running</span>
+<header>
+  <div class="top">
+    <a class="brand" href="#/merge">
+      <svg viewBox="0 0 32 32" width="28" height="28" aria-hidden="true">
+        <path d="M8 4v5c0 6 8 6 8 13v6" fill="none" stroke="var(--lane-1)" stroke-width="4" stroke-linecap="round"/>
+        <path d="M24 4v5c0 6-8 6-8 13v6" fill="none" stroke="var(--lane-2)" stroke-width="4" stroke-linecap="round"/>
+        <path d="M16 21v7" fill="none" stroke="var(--ink)" stroke-width="4" stroke-linecap="round"/>
+      </svg>
+      MergeSE
     </a>
-    <a href="https://github.com/srlabUsask/MergeSE/issues/new?template=bug_report.md"
-       target="_blank" rel="noopener" class="nav-util"
-       title="Open a GitHub issue; please include the job id if applicable">Report issue</a>
-    <a href="mailto:palash.roy101@gmail.com?subject=MergeSE%20API%20access%20request&body=Which%20tier%20do%20you%20need%2C%20and%20what%20will%20you%20use%20it%20for%3F"
-       class="nav-util"
-       title="Email the maintainer with your use case and expected volume">Request API access</a>
-    <a href="https://github.com/srlabUsask/MergeSE" id="ghLink" class="gh-link" target="_blank" rel="noopener">GitHub</a>
-  </nav>
+    <nav aria-label="Main">
+      <a href="#/merge">Merge</a>
+      <a href="#/evaluate">Evaluate</a>
+      <a href="#/results">Results</a>
+      <a href="#/library">Library</a>
+      <a href="#/help">Help</a>
+    </nav>
+    <div class="top-status" id="status"></div>
+  </div>
+  <div id="banner"></div>
 </header>
 
-<main>
+<div class="check-frame"><section id="check" class="check" aria-label="Access check" hidden></section></div>
 
-  <section class="hero">
-    <div class="hero-text">
-      <!-- Period inside the span: on narrow screens the title can wrap at
-           "without / retraining." If the period sits outside the span it
-           risks being orphaned onto its own line. Keeping it inside also
-           keeps the full phrase styled as one gradient block. -->
-      <h1>Merge fine-tuned SE models <span class="grad">without retraining.</span></h1>
-      <p class="lead">
-        TIES, DARE-TIES, WUDI, PCB and task-vector averaging on
-        BERT and RoBERTa-family encoders from the HuggingFace Hub. Supports
-        <strong>clone detection</strong>, <strong>vulnerability detection</strong>,
-        <strong>defect prediction</strong>, <strong>code-smell</strong>,
-        <strong>commit classification</strong> and more. One CLI, one web tool;
-        no retraining, no labels for the parameter-level methods.
-        <em>Architecture merging</em> (greedy) uses a small validation slice
-        to hill-climb layer swaps.
-      </p>
-      <div class="hero-cta">
-        <a class="btn btn-primary" href="#merge">Try a merge</a>
-        <a class="btn btn-ghost" href="#docs">Read the docs</a>
-        <a class="btn btn-ghost" href="https://github.com/srlabUsask/MergeSE/issues/new?template=bug_report.md"
-           target="_blank" rel="noopener">Report an issue</a>
-      </div>
-      <div class="status-line" id="healthLine">
-        <span class="dot pulse"></span>
-        <span id="healthText">connecting to backend...</span>
-      </div>
-      <!-- Research credibility strip. Updated per release so reviewers can
-           cite exact state. If you touch the version or paper link, update
-           it in server/app.py's /api/health response too. -->
-      <div class="credits">
-        <span class="credits-item"><strong>Paper:</strong>
-          <a href="https://arxiv.org/abs/2608.04181"
-             target="_blank" rel="noopener">arXiv:2608.04181</a>,
-          ASE 2026 Tool Track
-          (<a href="https://github.com/srlabUsask/MergeSE/blob/main/CITATION.cff"
-              target="_blank" rel="noopener">cite</a>)</span>
-        <span class="credits-item"><strong>Code:</strong>
-          <a href="https://github.com/srlabUsask/MergeSE"
-             target="_blank" rel="noopener">srlabUsask/MergeSE</a></span>
-        <span class="credits-item"><strong>Maintainer:</strong>
-          <a href="mailto:palash.roy101@gmail.com">Palash R. Roy</a>,
-          University of Saskatchewan</span>
-        <span class="credits-item" id="versionPill" title="Live backend version"></span>
+<main id="main" tabindex="-1">
+  <div id="view"><p class="late">The page is loading. If nothing else appears here, reload it.</p></div>
+
+  <!-- The help page is plain HTML so anyone can correct it without touching the scripts. -->
+  <article id="help" hidden>
+    <h1>Help</h1>
+    <div class="help-grid">
+      <nav class="help-nav" aria-label="On this page">
+        <a href="#/help/how">How merging works</a>
+        <a href="#/help/fit">Which models fit together</a>
+        <a href="#/help/methods">Methods</a>
+        <a href="#/help/files">Files you can upload</a>
+        <a href="#/help/scores">Reading the scores</a>
+        <a href="#/help/cli">Command line</a>
+        <a href="#/help/api">API</a>
+        <a href="#/help/privacy">Limits and privacy</a>
+        <a href="#/help/cite">Cite MergeSE</a>
+        <a href="#/help/contact">Get in touch</a>
+      </nav>
+      <div class="prose">
+        <section id="help-how">
+          <h2>How merging works</h2>
+          <p>Fine-tuning changes a base model such as CodeBERT a little. MergeSE takes the changes made by several fine-tuned models, combines them, and adds the result to the base. You get one model that carries what each of them learned, without training anything.</p>
+          <p>In symbols, the change of model <i>k</i> is Δ<sub>k</sub> = θ<sub>k</sub> − θ<sub>base</sub>, also called its task vector. Every method except Layer swap works on these changes and needs no data.</p>
+          <ol>
+            <li>On <a href="#/merge">Merge</a>, pick two or more models and a method.</li>
+            <li>On <a href="#/evaluate">Evaluate</a>, score the merged model next to the originals on the same test data.</li>
+            <li>Download the merged model from <a href="#/results">Results</a>, or export it as ONNX or TorchScript. Its page shows the Python code that loads it.</li>
+          </ol>
+        </section>
+        <section id="help-fit">
+          <h2>Which models fit together</h2>
+          <ul>
+            <li><b>Same architecture and size.</b> For example, all RoBERTa models with 12 layers. MergeSE refuses anything else.</li>
+            <li><b>Same base, ideally.</b> Models that started from different bases of the same shape, such as CodeBERT and GraphCodeBERT, can be merged: each is compared with its own base. That has to be a pre-trained model, so the Merge page asks you about a base that it does not know. Check the scores of such a merge closely.</li>
+            <li><b>Same kind of classifier, if you want one ready classifier.</b> A classifier is either inside the model, where <code>save_pretrained()</code> puts it, or in a separate file, <code>classifier_head.safetensors</code>. When all models have the same kind for the same number of classes, their classifiers are merged too. Otherwise only the shared encoder is merged, and you can score it by borrowing the classifier of one of the originals. Layer swap always keeps the classifier of model 1.</li>
+          </ul>
+        </section>
+        <section id="help-methods">
+          <h2>Methods</h2>
+          <dl class="method-list">
+            <div><dt>TIES</dt><dd>Removes the smallest changes of each model, picks a direction for every parameter by weighted majority, and averages the models that agree with it. <span class="source"><a href="https://arxiv.org/abs/2306.01708">Yadav et al., NeurIPS 2023</a></span></dd></div>
+            <div><dt>DARE-TIES</dt><dd>Removes a random share of the changes, scales the rest up to make up for it, then applies TIES. <span class="source"><a href="https://arxiv.org/abs/2311.03099">Yu et al., ICML 2024</a></span></dd></div>
+            <div><dt>Average</dt><dd>Adds the weighted average of the changes to the base. <span class="source"><a href="https://arxiv.org/abs/2212.04089">Ilharco et al., ICLR 2023</a></span></dd></div>
+            <div><dt>PCB</dt><dd>Scores each parameter by its weight inside its own model and by whether the other models pull the same way. Keeps the top share and combines it by score. <span class="source"><a href="https://arxiv.org/abs/2410.02396">Du et al., NeurIPS 2024</a></span></dd></div>
+            <div><dt>WUDI</dt><dd>Optimises the merged change of every linear layer so that it interferes as little as possible with each model's own change. Averages everything else. <span class="source"><a href="https://arxiv.org/abs/2503.08099">Cheng et al., ICML 2025</a></span></dd></div>
+            <div><dt>Layer swap</dt><dd>Called <code>architecture</code> on the command line. Starts from one fine-tuned model and goes through its layers in order. A layer from another model is taken only when it raises F1 on your labelled data. <span class="source">A greedy baseline.</span></dd></div>
+          </dl>
+        </section>
+        <section id="help-files">
+          <h2>Files you can upload</h2>
+          <h3>Models</h3>
+          <p id="hub-text" hidden>A public model on Hugging Face needs no upload. Type its name, like <code>microsoft/codebert-base</code>, where you pick a model.</p>
+          <p>Upload the folder that <code>save_pretrained()</code> writes, or a zip of it. It needs <code>config.json</code>, <code>model.safetensors</code> and the tokenizer files. Training leftovers such as <code>optimizer.pt</code> are skipped.</p>
+          <p>Weights in the old <code>.bin</code> format are refused, because opening such a file can run code. Convert them once on your own computer, in the folder of the model:</p>
+          <pre data-copy><code>import glob
+import torch
+from safetensors.torch import save_file
+
+new = {}
+for file in glob.glob("pytorch_model-*.bin") or ["pytorch_model.bin"]:
+    old = torch.load(file, map_location="cpu", weights_only=True)
+    for name, tensor in old.items():
+        new[name] = tensor.contiguous().clone()
+save_file(new, "model.safetensors", {"format": "pt"})</code></pre>
+          <p>If this fails because the file holds more than the weights, or if your classifier is stored separately in <code>classifier_head.bin</code>, use the MergeSE command line instead:</p>
+          <pre data-copy><code>mergese export my_model --format huggingface --output my_model_safe</code></pre>
+          <h3>Test data</h3>
+          <p>A CSV file with a header row. Use <code>code1,code2,label</code> to compare two pieces of code, or <code>code,label</code> for one. Labels are whole numbers from 0, or <code>True</code> and <code>False</code>.</p>
+          <pre data-copy><code>code1,code2,label
+"int add(int a, int b) { return a + b; }","int sum(int x, int y) { return x + y; }",1
+"int add(int a, int b) { return a + b; }","void log(String s) { print(s); }",0</code></pre>
+          <p>Training scripts number their classes in different ways, so a column <code>label_name</code> can hold their names, such as <code>clone</code> and <code>not_clone</code>. If a model uses the same names, they count and not the numbers.</p>
+          <p>The model gets the code exactly as it is in the file. Some training scripts change it first: those of CodeXGLUE put all code on one line, with single spaces. Then do the same in the file, or the scores suffer.</p>
+        </section>
+        <section id="help-scores">
+          <h2>Reading the scores</h2>
+          <ul>
+            <li><b>F1</b> balances precision and recall. With two classes it describes the one with the label 1 in the test data, for example "is a clone". If the labels are words, the result says which class it is. With more classes it is the plain average over all classes that occur (macro F1).</li>
+            <li><b>Precision</b> is the share of predicted positives that are right. <b>Recall</b> is the share of real positives that were found.</li>
+            <li><b>Accuracy</b> is the share of all rows that were classified correctly.</li>
+          </ul>
+          <p>With a few hundred rows, differences of a few hundredths can be chance. Use the full benchmarks for numbers you publish.<span id="rows-text"></span></p>
+        </section>
+        <section id="help-cli">
+          <h2>Command line</h2>
+          <p>Everything on this site also runs on your own computer, without limits. Every result page shows the command that reproduces it. You need Python 3.10 or newer.</p>
+          <pre data-copy><code>git clone https://github.com/srlabUsask/MergeSE.git
+cd MergeSE
+python3 -m venv .venv
+source .venv/bin/activate
+pip install --upgrade pip
+pip install "torch&lt;2.16" --index-url https://download.pytorch.org/whl/cpu    # with an NVIDIA card, leave this line out
+pip install ".[datasets,export]"
+
+mergese merge ./model_a ./model_b --base microsoft/codebert-base --method ties --output ./merged
+mergese evaluate ./merged --task clone_detection --test-file test.csv
+mergese export ./merged --format onnx --output ./merged_onnx/</code></pre>
+          <p>See the <a href="https://github.com/srlabUsask/MergeSE/blob/main/docs/CLI.md">command line reference</a>.</p>
+        </section>
+        <section id="help-api">
+          <h2>API</h2>
+          <p>The site uses the same HTTP API that you can call from scripts. On a public server you need an API key.</p>
+          <pre data-copy><code>curl -X POST <span data-origin>https://mergese.usask.ca</span>/api/merge \
+  -H "Authorization: Bearer $MERGESE_KEY" -H "Content-Type: application/json" \
+  -d '{"models": ["org/model-a", "org/model-b"], "base": "microsoft/codebert-base", "method": "ties"}'
+
+curl -H "Authorization: Bearer $MERGESE_KEY" <span data-origin>https://mergese.usask.ca</span>/api/jobs/JOB_ID</code></pre>
+          <p>See the <a href="https://github.com/srlabUsask/MergeSE/blob/main/docs/WEB.md">API reference</a>.</p>
+        </section>
+        <section id="help-privacy">
+          <h2>Limits and privacy</h2>
+          <ul id="limits-text"></ul>
+        </section>
+        <section id="help-cite">
+          <h2>Cite MergeSE</h2>
+          <p>If you use the tool, please cite the tool paper (<a href="https://arxiv.org/abs/2608.04181">arXiv:2608.04181</a>):</p>
+          <pre data-copy><code>@inproceedings{Roy2026MergeSE,
+  author    = {Roy, Palash R. and Roy, Banani and Schneider, Kevin A. and Roy, Chanchal K.},
+  title     = {{MergeSE}: Post-Hoc Model Merging for Software Engineering Tasks without Retraining},
+  booktitle = {Proceedings of the 41st IEEE/ACM International Conference on Automated Software Engineering},
+  series    = {ASE '26},
+  year      = {2026},
+  doi       = {10.1145/3832783.3834630},
+  url       = {https://doi.org/10.1145/3832783.3834630}
+}</code></pre>
+          <p>If you use the merging approach, please also cite the research paper behind it:</p>
+          <pre data-copy><code>@inproceedings{Roy2026Unified,
+  author    = {Roy, Palash R. and Roy, Banani and Schneider, Kevin A. and Roy, Chanchal K.},
+  title     = {A Unified Model for Cross-Domain Clone Detection via Model Merging},
+  booktitle = {Proceedings of the 41st IEEE/ACM International Conference on Automated Software Engineering},
+  series    = {ASE '26},
+  year      = {2026},
+  doi       = {10.1145/3832783.3837415},
+  url       = {https://doi.org/10.1145/3832783.3837415}
+}</code></pre>
+        </section>
+        <section id="help-contact">
+          <h2>Get in touch</h2>
+          <ul>
+            <li><a href="https://github.com/srlabUsask/MergeSE/issues/new?template=bug_report.md">Report a problem on GitHub</a>. Include the job number from the result page.</li>
+            <li><a href="mailto:palash.roy101@gmail.com?subject=MergeSE%20API%20access%20request&amp;body=How%20many%20jobs%20do%20you%20need%2C%20and%20what%20will%20you%20use%20them%20for%3F">Ask for an API key</a> by email. Say how many jobs you need and what for.</li>
+          </ul>
+          <p>MergeSE is developed by Palash R. Roy, Banani Roy, Chanchal K. Roy and Kevin A. Schneider at the University of Saskatchewan.</p>
+        </section>
       </div>
     </div>
-    <div class="hero-card">
-      <div class="codecard">
-        <div class="codecard-head"><span class="dot r"></span><span class="dot y"></span><span class="dot g"></span><span class="cc-title">terminal (illustrative, not a live run)</span></div>
-<pre><code><span class="prompt">$</span> mergese inspect <span class="arg">microsoft/codebert-base</span> \
-                  <span class="arg">microsoft/graphcodebert-base</span> \
-                  --base <span class="arg">microsoft/codebert-base</span>
-<span class="ok">✓</span> verdict: <span class="ok">COMPATIBLE</span>
-  cosine similarity:   <span class="num">+0.7421</span>
-  sign agreement:      <span class="num">73.4%</span>
+  </article>
 
-<span class="prompt">$</span> mergese merge <span class="arg">m1 m2 m3</span> --base <span class="arg">base</span> \
-                --method <span class="arg">dare-ties</span> --drop-rate <span class="num">0.3</span> \
-                --output <span class="arg">./merged</span>
-<span class="ok">✓</span> merged in <span class="num">11.3s</span>  <span class="muted">(20% trimmed, 12.4% sign conflicts resolved)</span></code></pre>
-      </div>
-    </div>
-  </section>
-
-  <!-- ─────────────────────────────────────── Checkpoint library ─────────────────────────────────────── -->
-  <section id="library" class="card">
-    <header class="card-head">
-      <div>
-        <h2>Checkpoint library</h2>
-        <p>Upload your model <strong>once here</strong>; every form below picks from this list. Public HuggingFace IDs (like <code>microsoft/codebert-base</code>) don't need uploading - just type them when needed.</p>
-      </div>
-      <span class="step-badge">library</span>
-    </header>
-
-    <div id="libUpload" class="upload-card">
-      <label class="dropzone" id="libDropzone">
-        <input type="file" id="libFile" accept=".zip" hidden />
-        <div class="dz-inner">
-          <div class="dz-title">Drop a .zip checkpoint here</div>
-          <div class="dz-sub">or click to browse · must contain <code>config.json</code> + <code>model.safetensors</code> or <code>pytorch_model.bin</code></div>
-        </div>
-      </label>
-      <div id="libProgress" class="lib-progress" hidden>
-        <div class="bar"><div id="libBar"></div></div>
-        <div id="libProgressText" class="muted-tiny"></div>
-      </div>
-    </div>
-
-    <div class="lib-search">
-      <svg class="lib-search-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"></circle><line x1="21" y1="21" x2="16.5" y2="16.5"></line></svg>
-      <input type="text" id="libSearch" placeholder="Search checkpoints by name or reference..." autocomplete="off" aria-label="Search checkpoints" />
-    </div>
-
-    <div id="libGroups" class="lib-groups">
-      <div class="lib-group" data-group="uploads">
-        <div class="lib-group-head">Your uploads <span class="dim" id="libUploadsCount">(0)</span></div>
-        <div class="lib-items" id="libUploadsItems"></div>
-      </div>
-      <div class="lib-group" data-group="server" hidden>
-        <div class="lib-group-head">Server-mounted <span class="dim" id="libServerCount">(0)</span></div>
-        <div class="lib-items" id="libServerItems"></div>
-      </div>
-      <div class="lib-group" data-group="jobs">
-        <div class="lib-group-head">From finished jobs <span class="dim" id="libJobsCount">(0)</span></div>
-        <div class="lib-items" id="libJobsItems"></div>
-      </div>
-    </div>
-
-    <div class="lib-divider">
-      <span>Datasets for evaluation</span>
-      <label class="file-btn small">
-        <input type="file" id="libDatasetFile" accept=".csv,.zip" hidden />
-        + Upload .csv
-      </label>
-    </div>
-
-    <div class="lib-search">
-      <svg class="lib-search-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"></circle><line x1="21" y1="21" x2="16.5" y2="16.5"></line></svg>
-      <input type="text" id="libDsSearch" placeholder="Search datasets by name or reference..." autocomplete="off" aria-label="Search datasets" />
-    </div>
-
-    <div id="libDatasetGroups" class="lib-groups">
-      <div class="lib-group" data-group="ds-bundled">
-        <div class="lib-group-head">Bundled benchmarks <span class="dim" id="libDsBundledCount">(0)</span></div>
-        <div class="lib-items" id="libDsBundledItems"></div>
-      </div>
-      <div class="lib-group" data-group="ds-uploads">
-        <div class="lib-group-head">Your dataset uploads <span class="dim" id="libDsUploadsCount">(0)</span></div>
-        <div class="lib-items" id="libDsUploadsItems"></div>
-      </div>
-      <div class="lib-group" data-group="ds-server" hidden>
-        <div class="lib-group-head">Server-mounted CSVs <span class="dim" id="libDsServerCount">(0)</span></div>
-        <div class="lib-items" id="libDsServerItems"></div>
-      </div>
-    </div>
-  </section>
-
-  <!-- ─────────────────────────────────────── Inspect ─────────────────────────────────────── -->
-  <section id="inspect" class="card">
-    <header class="card-head">
-      <div>
-        <h2>1. Inspect compatibility</h2>
-        <p>Verify two or more checkpoints share a tokenizer, architecture, and base. Compute pairwise task-vector cosine similarity and sign agreement.</p>
-      </div>
-      <span class="step-badge">inspect</span>
-    </header>
-
-    <form id="inspectForm" class="grid">
-      <div class="full">
-        <div class="field-label">Models to compare</div>
-        <div id="iModelsList" class="model-list" data-min="2"></div>
-        <button type="button" class="btn btn-ghost btn-sm" data-add-model="iModelsList">+ Add model</button>
-      </div>
-      <div class="full">
-        <div class="field-label">Base checkpoint <span class="dim">(optional, enables task-vector metrics)</span></div>
-        <div id="iBaseList" class="model-list" data-min="0" data-max="1"></div>
-        <button type="button" class="btn btn-ghost btn-sm" data-add-model="iBaseList">+ Set base</button>
-      </div>
-      <div class="actions">
-        <button class="btn btn-primary" type="submit">Inspect</button>
-        <button class="btn btn-ghost" data-preset="inspect" type="button">Load preset</button>
-      </div>
-    </form>
-  </section>
-
-  <!-- ─────────────────────────────────────── Merge ─────────────────────────────────────── -->
-  <section id="merge" class="card">
-    <header class="card-head">
-      <div>
-        <h2>2. Merge checkpoints</h2>
-        <p>TIES / DARE-TIES / averaging on task vectors <code>Δ<sub>k</sub> = θ<sub>k</sub> - θ<sub>base</sub></code>. Final model is written in HuggingFace format.</p>
-      </div>
-      <span class="step-badge">merge</span>
-    </header>
-
-    <form id="mergeForm" class="grid">
-      <div class="full">
-        <div class="field-label">Fine-tuned models</div>
-        <div id="mModelsList" class="model-list" data-min="2"></div>
-        <button type="button" class="btn btn-ghost btn-sm" data-add-model="mModelsList">+ Add model</button>
-      </div>
-      <div class="full">
-        <div class="field-label">Base checkpoint</div>
-        <div id="mBaseList" class="model-list" data-min="1" data-max="1"></div>
-      </div>
-      <label>
-        <span>Method</span>
-        <select id="mMethod">
-          <option value="ties" selected>TIES</option>
-          <option value="dare-ties">DARE-TIES</option>
-          <option value="wudi">WUDI</option>
-          <option value="pcb">PCB</option>
-          <option value="average">Average</option>
-          <option value="architecture">Architecture (greedy)</option>
-        </select>
-      </label>
-      <label>
-        <span>Eval dataset (architecture only)</span>
-        <div id="mEvalDataList" class="model-list" data-min="1" data-max="1" data-kind="dataset"></div>
-        <small id="mEvalDataHint" class="hint-inline"></small>
-      </label>
-      <label>
-        <span>Eval rows (architecture only)</span>
-        <input id="mEvalLimit" type="number" min="16" max="10000" step="1" value="200" />
-        <small id="mEvalLimitHint" class="hint-inline"></small>
-      </label>
-      <label>
-        <span>Trim percentile</span>
-        <input id="mTrim" type="number" min="0" max="99" step="1" value="20" />
-        <small id="mTrimHint" class="hint-inline"></small>
-      </label>
-      <label>
-        <span>DARE drop rate</span>
-        <input id="mDrop" type="number" min="0" max="0.95" step="0.05" value="0.3" />
-        <small id="mDropHint" class="hint-inline"></small>
-      </label>
-      <label>
-        <span>WUDI steps</span>
-        <input id="mWudiSteps" type="number" min="1" max="5000" step="1" value="300" />
-        <small id="mWudiStepsHint" class="hint-inline"></small>
-      </label>
-      <label>
-        <span>WUDI learning rate</span>
-        <input id="mWudiLr" type="number" min="0" max="1" step="0.00001" value="0.00001" />
-        <small id="mWudiLrHint" class="hint-inline"></small>
-      </label>
-      <label>
-        <span>PCB keep ratio</span>
-        <input id="mPcbRatio" type="number" min="0.01" max="1" step="0.01" value="0.1" />
-        <small id="mPcbRatioHint" class="hint-inline"></small>
-      </label>
-      <label>
-        <span>PCB lambda</span>
-        <input id="mPcbLambda" type="number" min="0" max="10" step="0.1" value="1" />
-        <small id="mPcbLambdaHint" class="hint-inline"></small>
-      </label>
-      <label>
-        <span>PCB scope</span>
-        <select id="mPcbScope">
-          <option value="global" selected>Global (whole task vector)</option>
-          <option value="tensor">Per tensor</option>
-        </select>
-        <small id="mPcbScopeHint" class="hint-inline"></small>
-      </label>
-      <label>
-        <span>Weights (comma-separated, optional)</span>
-        <input id="mWeights" type="text" placeholder="1,1,0.5" />
-        <small id="mWeightsHint" class="hint-inline">defaults to equal weights</small>
-      </label>
-      <label>
-        <span>Seed</span>
-        <input id="mSeed" type="number" value="42" />
-        <small id="mSeedHint" class="hint-inline">RNG for DARE; deterministic per-seed</small>
-      </label>
-      <label>
-        <span>Task (optional hint)</span>
-        <select id="mTask"><option value="">- none -</option></select>
-      </label>
-      <label>
-        <span>Heads policy</span>
-        <select id="mHeads">
-          <option value="auto" selected>Auto - skip if shapes differ</option>
-          <option value="encoder_only">Encoder only (skip all heads)</option>
-          <option value="include">Include heads (force-merge)</option>
-        </select>
-      </label>
-      <div class="actions full">
-        <button class="btn btn-primary" type="submit">Run merge</button>
-        <button class="btn btn-ghost" data-preset="merge" type="button">Load preset</button>
-        <span class="hint">Merging across different tasks? Use <strong>Encoder only</strong>.</span>
-      </div>
-    </form>
-  </section>
-
-  <!-- ─────────────────────────────────────── Evaluate ─────────────────────────────────────── -->
-  <section id="evaluate" class="card">
-    <header class="card-head">
-      <div>
-        <h2>3. Evaluate</h2>
-        <p>Run the merged model on a CSV benchmark and report accuracy / precision / recall / F1.</p>
-      </div>
-      <span class="step-badge">evaluate</span>
-    </header>
-
-    <form id="evalForm" class="grid">
-      <div class="full">
-        <div class="field-label">Model to evaluate</div>
-        <div id="eModelList" class="model-list" data-min="1" data-max="1"></div>
-      </div>
-      <label>
-        <span>Task</span>
-        <select id="eTask"></select>
-      </label>
-      <label>
-        <span>Metric</span>
-        <select id="eMetric">
-          <option value="auto" selected>Auto (from task / labels)</option>
-          <option value="binary">Binary F1</option>
-          <option value="macro">Macro F1</option>
-        </select>
-      </label>
-      <div class="full">
-        <div class="field-label">Dataset
-          <span class="dim">- pick a bundled benchmark, your upload, an HF dataset, or any CSV with <code>code,label</code> or <code>code1,code2,label</code></span>
-        </div>
-        <div id="eDatasetList" class="model-list" data-min="1" data-max="1" data-kind="dataset"></div>
-        <small id="eDatasetHint" class="hint-inline"></small>
-      </div>
-      <label>
-        <span>Batch size</span>
-        <input id="eBatch" type="number" value="32" />
-      </label>
-      <label>
-        <span>Max length</span>
-        <input id="eMaxLen" type="number" value="512" />
-      </label>
-      <label>
-        <span>Limit (0 = full)</span>
-        <input id="eLimit" type="number" value="0" />
-      </label>
-      <div class="actions full">
-        <button class="btn btn-primary" type="submit">Run evaluation</button>
-        <button class="btn btn-ghost" data-preset="evaluate" type="button">Load preset</button>
-      </div>
-    </form>
-  </section>
-
-  <!-- ─────────────────────────────────────── Export ─────────────────────────────────────── -->
-  <section id="export" class="card">
-    <header class="card-head">
-      <div>
-        <h2>4. Export</h2>
-        <p>Repackage the merged model as HuggingFace, ONNX, or TorchScript for downstream deployment.</p>
-      </div>
-      <span class="step-badge">export</span>
-    </header>
-
-    <form id="exportForm" class="grid">
-      <div class="full">
-        <div class="field-label">Model to export</div>
-        <div id="xModelList" class="model-list" data-min="1" data-max="1"></div>
-      </div>
-      <label>
-        <span>Format</span>
-        <select id="xFormat">
-          <option value="huggingface" selected>HuggingFace</option>
-          <option value="onnx">ONNX</option>
-          <option value="torchscript">TorchScript</option>
-        </select>
-      </label>
-      <label>
-        <span>Max length (tracing)</span>
-        <input id="xMaxLen" type="number" value="512" />
-      </label>
-      <div class="actions full">
-        <button class="btn btn-primary" type="submit">Export</button>
-      </div>
-    </form>
-  </section>
-
-  <!-- ─────────────────────────────────────── Jobs panel ─────────────────────────────────────── -->
-  <section id="jobs" class="card">
-    <header class="card-head">
-      <div>
-        <h2>Jobs</h2>
-        <p>Live logs and final reports for every run on this server.</p>
-      </div>
-      <div class="actions inline">
-        <button class="btn btn-ghost" id="refreshJobs" type="button">Refresh</button>
-      </div>
-    </header>
-
-    <div class="jobs-layout">
-      <ul id="jobList" class="job-list"></ul>
-      <div id="jobDetail" class="job-detail">
-        <div class="empty">Select a job to view its log.</div>
-      </div>
-    </div>
-  </section>
-
-  <!-- ─────────────────────────────────────── Docs ─────────────────────────────────────── -->
-  <section id="docs" class="card">
-    <header class="card-head">
-      <div>
-        <h2>How it works</h2>
-        <p>MergeSE turns post-hoc model merging - the technique behind our ASE 2026 submission - into a one-command CLI and a web UI.</p>
-      </div>
-    </header>
-
-    <div class="docs-grid">
-      <div>
-        <h3>SE tasks covered</h3>
-        <p>Clone detection, vulnerability detection, defect / bug prediction, code-smell detection, commit classification, code-review acceptability, comment-code consistency, exception-type prediction, type inference, plus any custom binary or multi-class CSV.</p>
-      </div>
-      <div>
-        <h3>Task vectors</h3>
-        <p>For each fine-tuned model <code>θ<sub>k</sub></code> and a shared base <code>θ<sub>base</sub></code>, we compute <code>Δ<sub>k</sub> = θ<sub>k</sub> - θ<sub>base</sub></code>. These deltas isolate what fine-tuning learned and are the unit of merging.</p>
-      </div>
-      <div>
-        <h3>TIES</h3>
-        <p>Trim small |Δ| values (by percentile), elect a per-parameter majority sign, then keep only the sign-agreeing entries when averaging. Reduces destructive interference between tasks.</p>
-      </div>
-      <div>
-        <h3>DARE-TIES</h3>
-        <p>Randomly drop a fraction <code>p</code> of Δ entries and rescale by <code>1/(1-p)</code>, then apply TIES. Adds a sparsity prior, often improving merges of 3+ models.</p>
-      </div>
-      <div>
-        <h3>PCB</h3>
-        <p>Score every <code>(task, parameter)</code> pair by <em>intra-balancing</em> - how much it matters inside its own Δ<sub>k</sub> - times <em>inter-balancing</em> - whether it pulls with or against the cross-task consensus. Keep only the top-scoring fraction and combine them score-weighted. Parameters that fight the consensus are dropped rather than averaged away.</p>
-      </div>
-      <div>
-        <h3>Cross-task merging</h3>
-        <p>Merging a clone detector with a vulnerability detector? Their classifier heads differ in shape. MergeSE auto-detects this and merges the <em>encoder</em> only - keeping the base's head - so you can re-attach a fresh head for the downstream task.</p>
-      </div>
-      <div>
-        <h3>Pipeline</h3>
-        <p>
-          <code>tasks</code> &rarr; discover &rarr;
-          <code>inspect</code> &rarr; verify &rarr;
-          <code>merge</code> &rarr; HF checkpoint &rarr;
-          <code>evaluate</code> &rarr; F1 / macro-F1 &rarr;
-          <code>export</code> &rarr; HF / ONNX / TorchScript.
-        </p>
-      </div>
-    </div>
-
-    <pre class="snippet"><code># Install
-pip install -r requirements.txt
-
-# CLI
-python mergese.py inspect microsoft/codebert-base microsoft/graphcodebert-base --base microsoft/codebert-base
-python mergese.py merge   m1 m2 --base base --method dare-ties --output ./merged
-python mergese.py evaluate ./merged --task clone_detection --test-file bcb_test.csv
-python mergese.py export  ./merged --format onnx --output ./merged.onnx
-
-# Web (this UI)
-python server/app.py    # then open http://localhost:8765
-</code></pre>
-  </section>
-
-  <footer>
-    <div>MergeSE &middot; ASE 2026 Tool Track: "MergeSE: Post-hoc Model Merging for Software Engineering Tasks Without Retraining"</div>
-    <div>Built on the methodology of our research-track submission "A Unified Model for Cross-Domain Clone Detection via Model Merging"</div>
-    <div>Palash R. Roy &middot; Banani Roy &middot; Chanchal K. Roy &middot; Kevin A. Schneider &middot; University of Saskatchewan</div>
-  </footer>
+  <noscript><p class="noscript">MergeSE needs JavaScript in the browser. Without it, use the <a href="https://github.com/srlabUsask/MergeSE">command line version</a>.</p></noscript>
 </main>
 
-<div id="toast" class="toast" hidden></div>
+<footer class="foot">
+  <p>University of Saskatchewan. <a href="https://arxiv.org/abs/2608.04181">Paper</a> at ASE 2026, <a href="https://github.com/srlabUsask/MergeSE">source code</a>, <a href="https://github.com/srlabUsask/MergeSE/issues/new?template=bug_report.md">report a problem</a>.</p>
+  <p id="version"></p>
+</footer>
 
-<script src="app.js"></script>
+<section id="notices" class="notices" aria-label="Messages"></section>
+<div id="live" class="sr-only" role="status" aria-live="polite"></div>
 </body>
 </html>

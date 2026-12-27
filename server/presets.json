@@ -1,171 +1,157 @@
 {
-  "_comment": "Presets referencing server:// use operator-mounted fine-tunes from MERGESE_CHECKPOINTS; the clone-detection models are task-specific CodeBERT/GraphCodeBERT/UniXcoder fine-tunes with real validation F1s in the 0.89-0.99 range (see each checkpoint's best_metrics.json).",
+  "_comment": "Examples for the page. `body` is what POST /api/<kind> accepts. The server only offers those whose models it has; server:// models are the folders in MERGESE_CHECKPOINTS.",
   "presets": [
     {
-      "name": "Inspect CodeBERT fine-tunes (BCB vs CLCDSA)",
+      "id": "inspect-two-codebert",
       "kind": "inspect",
-      "description": "Compare the task-vector geometry of two CodeBERT clone-detection fine-tunes trained on BigCloneBench vs CLCDSA. Shows pairwise cosine similarity + sign-agreement + architecture compatibility.",
+      "title": "Do two clone detectors fit together?",
+      "summary": "Compares two CodeBERT models that find copied code. One learned from BigCloneBench, the other from CLCDSA. A good first step before you merge anything.",
       "body": {
-        "models": [
-          "server://codebert_bcb",
-          "server://codebert_clcdsa"
-        ],
+        "models": ["server://codebert_bcb", "server://codebert_clcdsa"],
         "base": "microsoft/codebert-base"
       }
     },
-
     {
-      "name": "Evaluate CodeBERT-BCB on BigCloneBench (expect F1 ~0.90)",
-      "kind": "evaluate",
-      "description": "Direct evaluation of the pretrained CodeBERT fine-tune on bundled BigCloneBench (200 rows). Reproduces the ~0.90 F1 reported in best_metrics.json. No merging needed.",
+      "id": "inspect-public-models",
+      "kind": "inspect",
+      "title": "Compare two public models",
+      "summary": "Checks how far GraphCodeBERT and UniXcoder have moved away from CodeBERT, and whether they could be merged. Uses only public models from Hugging Face.",
       "body": {
-        "model": "server://codebert_bcb",
-        "task": "clone_detection",
-        "batch_size": 32,
-        "max_length": 512,
-        "metric": "binary",
-        "dataset_ref": "bundled://bigclonebench"
+        "models": ["microsoft/graphcodebert-base", "microsoft/unixcoder-base"],
+        "base": "microsoft/codebert-base"
       }
     },
     {
-      "name": "Evaluate UniXcoder-CLCDSA on CLCDSA (expect F1 ~0.94)",
-      "kind": "evaluate",
-      "description": "Direct evaluation of the pretrained UniXcoder fine-tune on bundled CLCDSA (cross-language, 200 rows). Reproduces the ~0.94 F1 reported in best_metrics.json.",
-      "body": {
-        "model": "server://unixcoder_clcdsa",
-        "task": "clone_detection",
-        "batch_size": 32,
-        "max_length": 512,
-        "metric": "binary",
-        "dataset_ref": "bundled://clcdsa"
-      }
-    },
-    {
-      "name": "Evaluate UniXcoder-BCB on GPTCloneBench (OOD)",
-      "kind": "evaluate",
-      "description": "Out-of-distribution evaluation: UniXcoder fine-tuned on BigCloneBench, tested on GPT-generated semantic clones.",
-      "body": {
-        "model": "server://unixcoder_bcb",
-        "task": "clone_detection",
-        "batch_size": 32,
-        "max_length": 512,
-        "metric": "binary",
-        "dataset_ref": "bundled://gptclonebench"
-      }
-    },
-
-    {
-      "name": "TIES merge: CodeBERT (BCB) + CodeBERT (CLCDSA)",
+      "id": "merge-ties",
       "kind": "merge",
-      "description": "TIES-Merging across two CodeBERT clone-detection fine-tunes trained on different benchmarks. The merged encoder should carry signal from both.",
+      "title": "Merge two CodeBERT clone detectors",
+      "summary": "TIES drops the small changes of each model. Where the models pull in different directions, the stronger side wins. A good method to start with.",
       "body": {
-        "models": [
-          "server://codebert_bcb",
-          "server://codebert_clcdsa"
-        ],
+        "models": ["server://codebert_bcb", "server://codebert_clcdsa"],
         "base": "microsoft/codebert-base",
         "method": "ties",
-        "trim_percentile": 20,
-        "seed": 42,
-        "task": "clone_detection",
-        "encoder_only": false
+        "trim_percentile": 20
       }
     },
     {
-      "name": "DARE-TIES merge: UniXcoder (BCB) + UniXcoder (CLCDSA)",
+      "id": "merge-dare-ties",
       "kind": "merge",
-      "description": "DARE-TIES across two UniXcoder clone-detection fine-tunes. Drops 30% of task-vector entries before TIES to reduce interference.",
+      "title": "Merge two UniXcoder clone detectors",
+      "summary": "DARE-TIES first forgets a random 30% of what each model learned and makes up for it in the rest. Then it merges like TIES. This can reduce conflicts between models.",
       "body": {
-        "models": [
-          "server://unixcoder_bcb",
-          "server://unixcoder_clcdsa"
-        ],
+        "models": ["server://unixcoder_bcb", "server://unixcoder_clcdsa"],
         "base": "microsoft/unixcoder-base",
         "method": "dare-ties",
         "trim_percentile": 20,
         "drop_rate": 0.3,
-        "weights": "1,1",
-        "seed": 42,
-        "task": "clone_detection",
-        "encoder_only": false
+        "seed": 42
       }
     },
     {
-      "name": "WUDI merge: UniXcoder BCB + CLCDSA + crosslang",
+      "id": "merge-wudi",
       "kind": "merge",
-      "description": "WUDI-Merging across three UniXcoder clone-detection fine-tunes. 300 interference-minimising optimisation steps per linear layer at lr 1e-5.",
+      "title": "Merge three UniXcoder clone detectors",
+      "summary": "WUDI searches, layer by layer, for weights that act like all three models at once. It needs no data, but takes much longer than TIES or PCB.",
       "body": {
-        "models": [
-          "server://unixcoder_bcb",
-          "server://unixcoder_clcdsa",
-          "server://unixcoder_crosslang"
-        ],
+        "models": ["server://unixcoder_bcb", "server://unixcoder_clcdsa", "server://unixcoder_crosslang"],
         "base": "microsoft/unixcoder-base",
         "method": "wudi",
         "wudi_steps": 300,
-        "wudi_lr": 0.00001,
-        "weights": "1,1,1",
-        "seed": 42,
-        "task": "clone_detection",
-        "encoder_only": false
+        "wudi_lr": 0.00001
       }
     },
     {
-      "name": "PCB merge: cross-base clone detectors (CodeBERT + GraphCodeBERT + UniXcoder on BCB)",
+      "id": "merge-pcb-cross-base",
       "kind": "merge",
-      "description": "PCB-Merging across three RoBERTa-family clone detectors fine-tuned on BigCloneBench. Keeps the top 10% of competition scores globally; ideal for merging different backbones that saw the same task.",
+      "title": "Merge detectors that started from different models",
+      "summary": "One detector was fine-tuned from CodeBERT, one from GraphCodeBERT, one from UniXcoder. PCB compares each with the model it came from and keeps the changes that matter most.",
       "body": {
-        "models": [
-          "server://codebert_bcb",
-          "server://graphcodebert_bcb",
-          "server://unixcoder_bcb"
-        ],
+        "models": ["server://codebert_bcb", "server://graphcodebert_bcb", "server://unixcoder_bcb"],
         "base": "microsoft/codebert-base",
+        "source_bases": [null, "microsoft/graphcodebert-base", "microsoft/unixcoder-base"],
         "method": "pcb",
         "pcb_ratio": 0.1,
         "pcb_lambda": 1.0,
-        "pcb_scope": "global",
-        "weights": "1,1,1",
-        "seed": 42,
-        "task": "clone_detection",
-        "encoder_only": false
+        "pcb_scope": "global"
       }
     },
     {
-      "name": "Architecture merge (greedy): CodeBERT + GraphCodeBERT + UniXcoder on BCB",
+      "id": "merge-layer-swap",
       "kind": "merge",
-      "description": "Greedy hill-climbing layer stitching: starts from the CodeBERT fine-tune and, for each encoder layer, swaps in GraphCodeBERT's / UniXcoder's version only if it improves F1 on a 200-row BigCloneBench slice. Known baseline from Zhou et al. (NeurIPS 2025). Needs an eval dataset so the hill climb has something to score against.",
+      "title": "Swap layers and keep what helps",
+      "summary": "Starts with a CodeBERT clone detector and tries the layers of two other detectors in its place. A layer stays only if the score on 200 labelled pairs goes up. This is the slowest method.",
       "body": {
-        "models": [
-          "server://codebert_bcb",
-          "server://graphcodebert_bcb",
-          "server://unixcoder_bcb"
-        ],
+        "models": ["server://codebert_bcb", "server://graphcodebert_bcb", "server://unixcoder_bcb"],
         "base": "server://codebert_bcb",
         "method": "architecture",
-        "seed": 42,
         "task": "clone_detection",
         "eval_data": "bundled://bigclonebench",
         "eval_limit": 200
       }
     },
     {
-      "name": "Cross-task encoder merge (demo: public encoders)",
+      "id": "merge-public-detectors",
       "kind": "merge",
-      "description": "Encoder-only DARE-TIES across three public SE encoders. Demonstrates the --encoder-only path for merging checkpoints with mismatched classifier heads; the base's head is preserved so you can attach a fresh task-specific head downstream.",
+      "title": "Merge two public vulnerability detectors",
+      "summary": "Combines two CodeBERT models from Hugging Face that look for security flaws in C functions. Uses only public models.",
       "body": {
-        "models": [
-          "microsoft/codebert-base",
-          "microsoft/graphcodebert-base",
-          "microsoft/unixcoder-base"
-        ],
+        "models": ["mahdin70/codebert-devign-code-vulnerability-detector", "mrm8488/codebert-base-finetuned-detect-insecure-code"],
         "base": "microsoft/codebert-base",
-        "method": "dare-ties",
-        "trim_percentile": 20,
-        "drop_rate": 0.3,
-        "weights": "1,1,1",
-        "seed": 42,
-        "encoder_only": true
+        "method": "ties",
+        "trim_percentile": 20
+      }
+    },
+    {
+      "id": "evaluate-same-data",
+      "kind": "evaluate",
+      "title": "How good is one clone detector?",
+      "summary": "Tests a CodeBERT model on 200 pairs of Java methods from BigCloneBench, the benchmark it learned from.",
+      "body": {
+        "model": "server://codebert_bcb",
+        "dataset_ref": "bundled://bigclonebench",
+        "task": "clone_detection",
+        "batch_size": 32,
+        "max_length": 512
+      }
+    },
+    {
+      "id": "evaluate-two-languages",
+      "kind": "evaluate",
+      "title": "Does it recognize a clone in another language?",
+      "summary": "Tests a UniXcoder model on 200 pairs of programs from CLCDSA, one in Java and one in Python. The question is whether both solve the same problem.",
+      "body": {
+        "model": "server://unixcoder_clcdsa",
+        "dataset_ref": "bundled://clcdsa",
+        "task": "clone_detection",
+        "batch_size": 32,
+        "max_length": 512
+      }
+    },
+    {
+      "id": "evaluate-new-data",
+      "kind": "evaluate",
+      "title": "Does it still work on data from elsewhere?",
+      "summary": "Tests a UniXcoder model that learned from BigCloneBench on 200 pairs of Java functions from GPTCloneBench. GPT-3 wrote one function of each pair. This shows how well the model carries over to other code.",
+      "body": {
+        "model": "server://unixcoder_bcb",
+        "dataset_ref": "bundled://gptclonebench",
+        "task": "clone_detection",
+        "batch_size": 32,
+        "max_length": 512
+      }
+    },
+    {
+      "id": "evaluate-public-detector",
+      "kind": "evaluate",
+      "title": "How good is a public vulnerability detector?",
+      "summary": "Tests a CodeBERT model from Hugging Face on 200 C functions from Devign. The question is whether a function has a security flaw. Uses only a public model and public data.",
+      "body": {
+        "model": "mahdin70/codebert-devign-code-vulnerability-detector",
+        "dataset_ref": "hf-dataset://google/code_x_glue_cc_defect_detection#split=test",
+        "task": "vulnerability_detection",
+        "limit": 200,
+        "batch_size": 32,
+        "max_length": 512
       }
     }
   ]

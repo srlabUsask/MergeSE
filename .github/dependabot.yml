@@ -16,9 +16,11 @@ updates:
       actions-minor-patch:
         update-types: ["minor", "patch"]
 
-  # Python deps declared in requirements.txt + pyproject.toml. We don't pin
-  # tight versions in-tree (requirements.txt uses >= bounds), so Dependabot
-  # mostly surfaces security advisories; a weekly cadence keeps noise down.
+  # requirements.txt and pyproject.toml give ranges, so there is only a pull
+  # request when a new version lies outside of them. Dependabot cannot refresh
+  # requirements.lock, the exact versions in the Docker image. It only reads
+  # files called .txt or .in, and into one of those, it would put the build of
+  # PyTorch for NVIDIA cards. CONTRIBUTING.md says who refreshes it, and when.
   - package-ecosystem: pip
     directory: "/"
     schedule:

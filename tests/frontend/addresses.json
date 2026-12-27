@@ -1,0 +1,51 @@
+{
+ "models": {
+  "https://huggingface.co/org/x": "org/x",
+  " HTTPS://www.HuggingFace.co/org/x/ ": "org/x",
+  "http://hf.co/org/x?library=transformers#usage": "org/x",
+  "https://huggingface.co/org/x/tree/main": "org/x",
+  "https://huggingface.co/org/x/tree/": "org/x",
+  "https://huggingface.co/org/x/blob/main/config.json?download=true": "org/x",
+  "https://huggingface.co/org/x/edit/main/README.md": "org/x",
+  "https://huggingface.co/org/x/discussions/3": "org/x",
+  "https://huggingface.co/roberta-base": "roberta-base",
+  "https://huggingface.co/bert-base-uncased/tree/main": "bert-base-uncased"
+ },
+ "datasets": {
+  "https://huggingface.co/datasets/org/x": {"id": "org/x"},
+  "https://hf.co/datasets/org/x/tree/main/?a=b#usage": {"id": "org/x"},
+  "https://huggingface.co/datasets/org/x/viewer/": {"id": "org/x"},
+  "https://huggingface.co/datasets/org/x/viewer/default/test?row=7": {"id": "org/x"},
+  "https://huggingface.co/datasets/org/x/viewer/default/train": {"id": "org/x", "split": "train"},
+  "https://huggingface.co/datasets/org/x/viewer/java/train?p=3": {"id": "org/x", "subset": "java", "split": "train"},
+  "https://huggingface.co/datasets/org/x/viewer/a%20b": {"id": "org/x", "subset": "a b"},
+  "https://huggingface.co/datasets/org/x/viewer/java#split=dev#columns=a,b": {"id": "org/x", "subset": "java", "split": "dev", "columns": "a,b"}
+ },
+ "rows": {
+  "good": [["", "test", ""], ["java", "validation", "func,target"], ["a b+c", "train.v1", "code1, code2 ,label"]],
+  "bad": [["../x", "test", ""], ["go, java", "test", ""], ["", "train[:5]", ""], ["", "a b", ""], ["", "test", "label"], ["", "test", "a,,b"], ["", "test", "a,b,c,d"]]
+ },
+ "versions": {
+  "https://huggingface.co/org/x/tree/v1.0": ["org/x", "v1.0"],
+  "https://huggingface.co/org/x/blob/refs%2Fpr%2F1/config.json": ["org/x", "refs/pr/1"],
+  "https://huggingface.co/org/x/commit/0a1b2c": ["org/x", "0a1b2c"],
+  "https://huggingface.co/org/x/commits/dev": ["org/x", "dev"],
+  "https://huggingface.co/gpt2/resolve/v1/config.json": ["gpt2", "v1"],
+  "https://huggingface.co/datasets/org/x/tree/v1": ["org/x", "v1"]
+ },
+ "inside": {
+  "https://huggingface.co/org/x/blob/main/tree/v1/config.json?download=true": ["org/x", "tree/v1"],
+  "https://huggingface.co/org/x/tree/main/checkpoint-500/": ["org/x", "checkpoint-500"],
+  "https://huggingface.co/org/x/tree/v1.0/runs/last": ["org/x", "runs/last"],
+  "https://huggingface.co/gpt2/resolve/main/onnx/decoder_model.onnx": ["gpt2", "onnx"],
+  "https://hf.co/datasets/org/x/tree/main/data?a=b#usage": ["org/x", "data"],
+  "https://huggingface.co/datasets/org/x/blob/main/test.csv": ["org/x", "test.csv"]
+ },
+ "other pages": [
+  "https://huggingface.co", "https://huggingface.co/", "https://huggingface.co/org", "https://huggingface.co/models?search=clone",
+  "https://huggingface.co/datasets", "https://huggingface.co/datasets/squad", "https://huggingface.co/datasets/gpt2",
+  "https://huggingface.co/datasets/squad/viewer/plain_text/train", "https://huggingface.co/org/tree/main", "https://huggingface.co/spaces/org/x",
+  "https://huggingface.co/collections/org/x-1", "https://huggingface.co/papers/2002.08155", "https://huggingface.co/docs/transformers",
+  "https://huggingface.co/org/x%20y", "https://huggingface.co/org/%zz", "https://huggingface.co/-org/x", "https://huggingface.co/org/a--b"
+ ]
+}

@@ -1,15 +1,11 @@
 cff-version: 1.2.0
 message: "If you use MergeSE, please cite the tool paper below."
 type: software
-title: "MergeSE: Post-hoc Model Merging for Software Engineering Tasks Without Retraining"
-version: 2.0.0
+title: "MergeSE: Post-Hoc Model Merging for Software Engineering Tasks without Retraining"
+version: 2.1.0
 license: Apache-2.0
 repository-code: "https://github.com/srlabUsask/MergeSE"
-url: "https://arxiv.org/abs/2608.04181"
-identifiers:
-  - type: other
-    value: "arXiv:2608.04181"
-    description: "arXiv preprint of the ASE 2026 Tool Track paper"
+url: "https://mergese.usask.ca"
 authors:
   - family-names: Roy
     given-names: "Palash R."
@@ -26,19 +22,24 @@ authors:
     affiliation: "University of Saskatchewan"
 preferred-citation:
   type: conference-paper
-  title: "MergeSE: Post-hoc Model Merging for Software Engineering Tasks Without Retraining"
+  title: "MergeSE: Post-Hoc Model Merging for Software Engineering Tasks without Retraining"
+  doi: 10.1145/3832783.3834630
+  url: "https://doi.org/10.1145/3832783.3834630"
   year: 2026
-  collection-title: "Proceedings of the 41st IEEE/ACM International Conference on Automated Software Engineering (ASE) - Tool Track"
-  url: "https://arxiv.org/abs/2608.04181"
+  month: 10
+  collection-title: "Proceedings of the 41st IEEE/ACM International Conference on Automated Software Engineering (ASE '26)"
+  publisher:
+    name: "Association for Computing Machinery"
   identifiers:
     - type: other
       value: "arXiv:2608.04181"
+      description: "Preprint"
   authors:
     - family-names: Roy
       given-names: "Palash R."
     - family-names: Roy
       given-names: "Banani"
-    - family-names: Roy
-      given-names: "Chanchal K."
     - family-names: Schneider
       given-names: "Kevin A."
+    - family-names: Roy
+      given-names: "Chanchal K."

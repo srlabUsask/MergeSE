@@ -1,11 +1,13 @@
 # /etc/systemd/system/mergese.service
 #
-# Bare-metal alternative to docker-compose. Drop this file in place, then:
-#   sudo systemctl daemon-reload
-#   sudo systemctl enable --now mergese
+# Runs MergeSE without Docker. docs/DEPLOY.md has all the steps. This installs the file, or a newer version of it:
+#   sudo ./deploy/install_service.py
 #
-# Adjust User=, Group=, the install path, and MERGESE_CHECKPOINTS to match the host.
-# This template assumes MergeSE is installed under /opt/mergese.
+# Your settings belong in /etc/mergese.env, one per line, for example
+#   MERGESE_MAX_CONCURRENT=1
+# docs/WEB.md lists all settings. For anything else, such as a limit for the memory, use
+#   sudo systemctl edit mergese
+# Updates replace this file and leave those two alone.
 
 [Unit]
 Description=MergeSE web service
@@ -13,38 +15,36 @@ After=network-online.target
 Wants=network-online.target
 
 [Service]
-Type=simple
 User=mergese
 Group=mergese
 WorkingDirectory=/opt/mergese
+Environment=PYTHONUNBUFFERED=1
+Environment=HF_HOME=/opt/mergese/.cache/huggingface
+Environment=MERGESE_CHECKPOINTS=/opt/mergese/checkpoints
+# Everybody sees only their own files. Without this, everybody who can reach the server sees and can delete all files.
+Environment=MERGESE_REQUIRE_AUTH=1
+# If this file is missing, the server does not start. It would run with other settings than yours.
+EnvironmentFile=/etc/mergese.env
 
-Environment="PYTHONUNBUFFERED=1"
-Environment="MERGESE_HOST=127.0.0.1"
-Environment="MERGESE_PORT=8765"
-Environment="MERGESE_MAX_CONCURRENT=2"
-Environment="MERGESE_CHECKPOINTS=/opt/mergese/checkpoints"
-Environment="HF_HOME=/opt/mergese/.cache/huggingface"
-# Security (see docs/SECURITY.md). Uncomment for a public deployment:
-# Environment="MERGESE_REQUIRE_AUTH=1"
-# Environment="MERGESE_ADMIN_TOKEN=change-me-to-a-long-random-secret"
-# Environment="MERGESE_TURNSTILE_SECRET=your-cloudflare-turnstile-secret"
-# Environment="MERGESE_TURNSTILE_SITE_KEY=your-cloudflare-turnstile-site-key"
-# Worker sandbox is offline + rlimited by default; safetensors-only uploads by default.
-
-# Use the local venv if present, otherwise system python
-ExecStart=/opt/mergese/.venv/bin/gunicorn \
-    -w 2 -k gthread --threads 8 -t 0 \
-    -b 127.0.0.1:8765 server.app:app
+# How gunicorn runs is written down in server/gunicorn_conf.py. Do not add options here.
+ExecStart=/opt/mergese/.venv/bin/gunicorn -c python:server.gunicorn_conf server.app:app
 
 Restart=on-failure
 RestartSec=4
+# Tell only the server that it should stop. It then ends its jobs itself and notes that they were interrupted.
+KillMode=mixed
+TimeoutStopSec=45
+# If memory runs out, Linux ends the job that needs most of it. Without this line, systemd would stop the server, too.
+OOMPolicy=continue
+LimitNOFILE=65536
 
 # Hardening
 NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=full
 ProtectHome=read-only
-ReadWritePaths=/opt/mergese/artifacts /opt/mergese/uploads
+# For a MergeSE below /home. Otherwise it could not write its own files there.
+ReadWritePaths=/opt/mergese
 
 [Install]
 WantedBy=multi-user.target

@@ -87,6 +87,25 @@ def test_wudi_layer_is_deterministic():
     assert torch.allclose(a, b)
 
 
+def test_wudi_gradient_is_that_of_the_objective():
+    """The gradient is written out, because deriving it anew in every step took 26 minutes for three
+    base-size models. It has to lead to the same place."""
+    g = torch.Generator().manual_seed(5)
+    taus = [torch.randn(12, 8, generator=g) * scale for scale in (1.0, 0.1, 3.0)]
+    weights = [0.5, 0.3, 0.2]
+    wanted = sum(w * tau for w, tau in zip(weights, taus)).requires_grad_(True)
+    optimizer = torch.optim.Adam([wanted], lr=1e-2)
+    for _ in range(40):
+        optimizer.zero_grad()
+        loss = sum(w * ((wanted - tau) @ tau.T).pow(2).sum() / tau.pow(2).sum()
+                   for w, tau in zip(weights, taus))
+        loss.backward()
+        optimizer.step()
+    merged = _wudi_optimize_layer(taus, weights, num_steps=40, lr=1e-2, device=torch.device("cpu"))
+    assert torch.allclose(merged, wanted, atol=1e-5)
+    assert not torch.allclose(merged, sum(w * tau for w, tau in zip(weights, taus)), atol=1e-2)
+
+
 # ---------------------------------------------------------------------------
 # full merge
 # ---------------------------------------------------------------------------

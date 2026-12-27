@@ -1,32 +1,18 @@
 """Ownership and scoping tests for the web server.
 
 These exercise the per-caller isolation of uploads, dataset uploads, job
-artifacts, and the resolve_model_ref / resolve_dataset_ref gates - without
+artifacts, and the refs.model_source / refs.dataset_source gates - without
 needing a running Flask server or any real checkpoints. They also pin the
 preset catalogue to refs the server will actually accept.
 """
-import importlib.util
 import json
-import sys
 from pathlib import Path
 
 import pytest
 
+from test_server_support import ROOT, finished, load_server, make_model
+
 pytest.importorskip("flask")
-
-ROOT = Path(__file__).resolve().parents[1]
-
-
-def _load_app(monkeypatch, tmp_path, **env):
-    monkeypatch.setenv("MERGESE_UPLOADS", str(tmp_path / "uploads"))
-    monkeypatch.setenv("MERGESE_ARTIFACTS", str(tmp_path / "artifacts"))
-    for k, v in env.items():
-        monkeypatch.setenv(k, v)
-    spec = importlib.util.spec_from_file_location("mergese_app", ROOT / "server" / "app.py")
-    mod = importlib.util.module_from_spec(spec)
-    sys.modules["mergese_app"] = mod
-    spec.loader.exec_module(mod)
-    return mod
 
 
 def _make_hf_dir(d: Path) -> None:
@@ -38,90 +24,91 @@ def _make_hf_dir(d: Path) -> None:
 # ---- owner helpers -----------------------------------------------------------
 
 def test_owner_roundtrip(monkeypatch, tmp_path):
-    app = _load_app(monkeypatch, tmp_path)
+    s = load_server(monkeypatch, tmp_path)
     d = tmp_path / "x"
     d.mkdir()
-    app._write_owner(d, "alice")
-    assert app._read_owner(d) == "alice"
+    s.storage._write_owner(d, "alice")
+    assert s.storage._read_owner(d) == "alice"
 
 
 def test_owns_when_auth_off(monkeypatch, tmp_path):
     """When owner=None (auth disabled), every dir is accessible."""
-    app = _load_app(monkeypatch, tmp_path)
+    s = load_server(monkeypatch, tmp_path)
     d = tmp_path / "x"
     d.mkdir()
     # No owner file, auth off -> accessible
-    assert app._owns(d, None) is True
-    app._write_owner(d, "alice")
-    assert app._owns(d, None) is True  # still accessible when auth off
+    assert s.storage._owns(d, None) is True
+    s.storage._write_owner(d, "alice")
+    assert s.storage._owns(d, None) is True  # still accessible when auth off
 
 
 def test_owns_requires_match_when_auth_on(monkeypatch, tmp_path):
-    app = _load_app(monkeypatch, tmp_path)
+    s = load_server(monkeypatch, tmp_path)
     d = tmp_path / "x"
     d.mkdir()
     # No owner file at all - a public deployment should NOT grant access.
-    assert app._owns(d, "alice") is False
-    app._write_owner(d, "alice")
-    assert app._owns(d, "alice") is True
-    assert app._owns(d, "bob") is False
+    assert s.storage._owns(d, "alice") is False
+    s.storage._write_owner(d, "alice")
+    assert s.storage._owns(d, "alice") is True
+    assert s.storage._owns(d, "bob") is False
 
 
-# ---- resolve_model_ref ownership --------------------------------------------
+# ---- refs.model_source ownership ---------------------------------------------
 
 def test_resolve_upload_refuses_other_owner(monkeypatch, tmp_path):
-    app = _load_app(monkeypatch, tmp_path)
+    s = load_server(monkeypatch, tmp_path)
     token = "abc123def456"
-    d = app.UPLOADS_ROOT / token
+    d = s.config.UPLOADS_ROOT / token
     _make_hf_dir(d)
-    app._write_owner(d, "alice")
+    s.storage._write_owner(d, "alice")
 
     # Owner can resolve the ref.
-    assert app.resolve_model_ref(f"upload://{token}", owner="alice") == str(d.resolve())
+    assert s.refs.model_source(f"upload://{token}", owner="alice").path == d.resolve()
 
     # Non-owner gets a "not found" error that does not leak existence.
     with pytest.raises(ValueError) as ei:
-        app.resolve_model_ref(f"upload://{token}", owner="bob")
+        s.refs.model_source(f"upload://{token}", owner="bob")
     assert "not found" in str(ei.value).lower()
 
 
 def test_resolve_upload_allows_everyone_when_auth_off(monkeypatch, tmp_path):
-    app = _load_app(monkeypatch, tmp_path)
+    s = load_server(monkeypatch, tmp_path)
     token = "abc123def456"
-    d = app.UPLOADS_ROOT / token
+    d = s.config.UPLOADS_ROOT / token
     _make_hf_dir(d)
-    app._write_owner(d, "alice")
+    s.storage._write_owner(d, "alice")
 
     # owner=None (auth disabled / trusted single-tenant mode) -> accessible.
-    assert app.resolve_model_ref(f"upload://{token}") == str(d.resolve())
+    assert s.refs.model_source(f"upload://{token}", owner=None).path == d.resolve()
 
 
 def test_resolve_job_ref_refuses_other_owner(monkeypatch, tmp_path):
-    app = _load_app(monkeypatch, tmp_path)
+    s = load_server(monkeypatch, tmp_path)
     jid = "abcdef123456"
-    root = app.ARTIFACTS_ROOT / jid
+    root = s.config.ARTIFACTS_ROOT / jid
     merged = root / "merged"
     merged.mkdir(parents=True)
     (merged / "config.json").write_text("{}")
-    app._write_owner(root, "alice")
+    (merged / "model.safetensors").write_bytes(b"weights")
+    s.storage._write_owner(root, "alice")
 
-    assert app.resolve_model_ref(f"job://{jid}", owner="alice") == str(merged.resolve())
+    assert s.refs.model_source(f"job://{jid}", owner="alice").path == merged.resolve()
     with pytest.raises(ValueError) as ei:
-        app.resolve_model_ref(f"job://{jid}", owner="bob")
+        s.refs.model_source(f"job://{jid}", owner="bob")
     assert "not found" in str(ei.value).lower()
 
 
 def test_resolve_dataset_refuses_other_owner(monkeypatch, tmp_path):
-    app = _load_app(monkeypatch, tmp_path)
+    s = load_server(monkeypatch, tmp_path)
     token = "ds_abcdef12"
-    d = app.DATASET_UPLOADS_ROOT / token
+    d = s.config.DATASET_UPLOADS_ROOT / token
     d.mkdir(parents=True)
     (d / "data.csv").write_text("code,label\nfoo,1\n")
-    app._write_owner(d, "alice")
+    s.storage._write_owner(d, "alice")
 
-    assert app.resolve_dataset_ref(f"dataset://{token}", owner="alice") == str((d / "data.csv").resolve())
+    assert s.refs.dataset_source(f"dataset://{token}", owner="alice").path == (d / "data.csv").resolve()
     with pytest.raises(ValueError) as ei:
-        app.resolve_dataset_ref(f"dataset://{token}", owner="bob")
+        s.refs.dataset_source(f"dataset://{token}", owner="bob")
     assert "not found" in str(ei.value).lower()
 
 
@@ -129,8 +116,8 @@ def test_resolve_dataset_refuses_other_owner(monkeypatch, tmp_path):
 
 def test_bundled_dataset_not_scoped_by_owner(monkeypatch, tmp_path):
     """Bundled benchmarks ship with the server and are not per-caller."""
-    app = _load_app(monkeypatch, tmp_path)
-    idx = app.BENCHMARKS_ROOT / "index.json"
+    s = load_server(monkeypatch, tmp_path)
+    idx = s.config.BENCHMARKS_ROOT / "index.json"
     if not idx.exists():
         pytest.skip("no bundled benchmarks index on disk")
     data = json.loads(idx.read_text())
@@ -139,13 +126,13 @@ def test_bundled_dataset_not_scoped_by_owner(monkeypatch, tmp_path):
         pytest.skip("empty bundled benchmarks index")
     name = bundled[0]["name"]
     for who in (None, "alice", "bob"):
-        app.resolve_dataset_ref(f"bundled://{name}", owner=who)
+        s.refs.dataset_source(f"bundled://{name}", owner=who)
 
 
 # ---- preset catalogue is served with refs the resolver accepts --------------
 
 def test_presets_only_use_resolvable_model_refs():
-    """Every model ref shipped in a preset must be one `resolve_model_ref`
+    """Every model ref shipped in a preset must be one `refs.model_source`
     will accept at request time. Historically a few presets shipped with
     `./checkpoints/<name>` fs paths that only existed on the author's dev
     box - the public server rejected them with 400 the moment the user hit
@@ -163,15 +150,15 @@ def test_presets_only_use_resolvable_model_refs():
             # resolve them without MERGESE_ALLOW_LOCAL_PATHS=1, which the
             # public deployment never enables.
             if ref.startswith(("./", "../", "/")) or "\\" in ref:
-                bad.append((p["name"], ref))
+                bad.append((p["id"], ref))
     assert not bad, f"presets reference non-resolvable paths: {bad}"
 
 
 # ---- security headers --------------------------------------------------------
 
 def test_security_headers_on_api_response(monkeypatch, tmp_path):
-    app = _load_app(monkeypatch, tmp_path)
-    client = app.app.test_client()
+    s = load_server(monkeypatch, tmp_path)
+    client = s.app.app.test_client()
     r = client.get("/api/health")
     assert r.status_code == 200
     assert "Content-Security-Policy" in r.headers
@@ -187,21 +174,21 @@ def test_library_scopes_uploads_to_caller(monkeypatch, tmp_path):
     """With auth on, /api/library only lists uploads owned by the caller.
     Also covers the earlier regression where it listed every anonymous
     visitor's uploads to every anonymous visitor."""
-    app = _load_app(monkeypatch, tmp_path,
+    s = load_server(monkeypatch, tmp_path,
                     MERGESE_REQUIRE_AUTH="1",
                     MERGESE_AUTH_DB=str(tmp_path / "auth.db"),
                     MERGESE_AUTH_SECRET="test-secret")
 
-    store = app._auth_store()
+    store = s.web.store()
     alice_cid, alice_key = store.mint_key(email="alice@example.com")
     bob_cid, _bob_key = store.mint_key(email="bob@example.com")
 
     for cid, token in [(alice_cid, "aaaaaaaaaaaa"), (bob_cid, "bbbbbbbbbbbb")]:
-        d = app.UPLOADS_ROOT / token
+        d = s.config.UPLOADS_ROOT / token
         _make_hf_dir(d)
-        app._write_owner(d, cid)
+        s.storage._write_owner(d, cid)
 
-    client = app.app.test_client()
+    client = s.app.app.test_client()
     r = client.get("/api/library", headers={"Authorization": f"Bearer {alice_key}"})
     assert r.status_code == 200
     refs = {u["ref"] for u in r.get_json()["uploads"]}
@@ -212,21 +199,21 @@ def test_library_scopes_uploads_to_caller(monkeypatch, tmp_path):
 def test_upload_delete_rejects_cross_tenant(monkeypatch, tmp_path):
     """One caller must not be able to delete another caller's upload by
     guessing / scraping the token."""
-    app = _load_app(monkeypatch, tmp_path,
+    s = load_server(monkeypatch, tmp_path,
                     MERGESE_REQUIRE_AUTH="1",
                     MERGESE_AUTH_DB=str(tmp_path / "auth.db"),
                     MERGESE_AUTH_SECRET="test-secret")
 
-    store = app._auth_store()
+    store = s.web.store()
     alice_cid, _alice_key = store.mint_key(email="alice@example.com")
     _bob_cid, bob_key = store.mint_key(email="bob@example.com")
 
     token = "aaaaaaaaaaaa"
-    d = app.UPLOADS_ROOT / token
+    d = s.config.UPLOADS_ROOT / token
     _make_hf_dir(d)
-    app._write_owner(d, alice_cid)
+    s.storage._write_owner(d, alice_cid)
 
-    client = app.app.test_client()
+    client = s.app.app.test_client()
     r = client.delete(f"/api/uploads/{token}",
                       headers={"Authorization": f"Bearer {bob_key}"})
     # 404 (not 403) so bob can't probe for alice's tokens.
@@ -235,21 +222,21 @@ def test_upload_delete_rejects_cross_tenant(monkeypatch, tmp_path):
     assert d.exists()
 
 
-# ---- B03: hf:// prefix must not accept absolute-path smuggling --------------
+# ---- hf:// prefix must not accept absolute-path smuggling -------------------
 
 def test_hf_prefix_rejects_absolute_path(monkeypatch, tmp_path):
     """`hf:///tmp/evil` previously returned `/tmp/evil` verbatim, bypassing
     ALLOW_LOCAL_PATHS=0. The resolver must verify the remainder is a valid
     HuggingFace org/name id."""
-    app = _load_app(monkeypatch, tmp_path)  # ALLOW_LOCAL_PATHS default off
+    s = load_server(monkeypatch, tmp_path)  # ALLOW_LOCAL_PATHS default off
     for bad in ("hf:///tmp/evil", "hf:////etc/passwd", "hf://../../etc"):
         with pytest.raises(ValueError, match="HuggingFace Hub id"):
-            app.resolve_model_ref(bad)
+            s.refs.model_source(bad, None)
     # Well-formed hf:// still works.
-    assert app.resolve_model_ref("hf://microsoft/codebert-base") == "microsoft/codebert-base"
+    assert s.refs.model_source("hf://microsoft/codebert-base", None).hub_model == "microsoft/codebert-base"
 
 
-# ---- B04: path containment must be component-aware --------------------------
+# ---- path containment must be component-aware -------------------------------
 
 def test_server_prefix_rejects_sibling_dir(monkeypatch, tmp_path):
     """`server://../checkpoints_private` previously resolved outside the
@@ -258,25 +245,51 @@ def test_server_prefix_rejects_sibling_dir(monkeypatch, tmp_path):
     allowed = tmp_path / "checkpoints"; allowed.mkdir()
     sibling = tmp_path / "checkpoints_private"; sibling.mkdir()
     (sibling / "config.json").write_text("{}")
-    app = _load_app(monkeypatch, tmp_path, MERGESE_CHECKPOINTS=str(allowed))
+    s = load_server(monkeypatch, tmp_path, MERGESE_CHECKPOINTS=str(allowed))
     with pytest.raises(ValueError, match="escapes checkpoints root"):
-        app.resolve_model_ref("server://../checkpoints_private")
+        s.refs.model_source("server://../checkpoints_private", None)
 
 
 def test_server_dataset_prefix_rejects_sibling_dir(monkeypatch, tmp_path):
     allowed = tmp_path / "datasets"; allowed.mkdir()
     sibling = tmp_path / "datasets_private"; sibling.mkdir()
     (sibling / "secret.csv").write_text("code,label\nx,1")
-    app = _load_app(monkeypatch, tmp_path, MERGESE_DATASETS=str(allowed))
+    s = load_server(monkeypatch, tmp_path, MERGESE_DATASETS=str(allowed))
     with pytest.raises(ValueError, match="escapes datasets root"):
-        app.resolve_dataset_ref("server-dataset://../datasets_private/secret.csv")
+        s.refs.dataset_source("server-dataset://../datasets_private/secret.csv", None)
 
 
-# ---- B14: malformed JSON body (list, string, number) must 400 ---------------
+def test_what_the_operator_linked_can_be_used(monkeypatch, tmp_path):
+    """Large models often live on another disk, with a link in MERGESE_CHECKPOINTS. The library showed them, but
+    every job with one was refused."""
+    make_model(tmp_path / "disk/big", num_labels=2)
+    (tmp_path / "disk/rows.csv").write_text("code,label\nx,1\n")
+    for folder, link, target in (("checkpoints", "linked", "disk/big"), ("datasets", "linked.csv", "disk/rows.csv")):
+        (tmp_path / folder).mkdir()
+        (tmp_path / folder / link).symlink_to(tmp_path / target)
+    s = load_server(monkeypatch, tmp_path, MERGESE_CHECKPOINTS=tmp_path / "checkpoints", MERGESE_DATASETS=tmp_path / "datasets")
+    client = s.app.app.test_client()
+    library = client.get("/api/library").get_json()
+    model, data = library["server"][0]["ref"], library["datasets"]["server"][0]["ref"]
+    assert (model, data) == ("server://linked", "server-dataset://linked.csv")
+    job = client.post("/api/evaluate", json={"model": model, "dataset_ref": data}).get_json()["job_id"]
+    assert finished(client, job)["status"] == "done"
+    result = client.get(f"/api/jobs/{job}/result").get_json()["result"]
+    assert (result["model"], result["dataset"]) == (model, data)
+    # That is up to the operator. A visitor still gets nowhere by way of a name.
+    for name in ("linked/../../disk/big", "../disk/big", str(tmp_path / "disk/big"), "/", "", "."):
+        with pytest.raises(ValueError):
+            s.refs.model_source(f"server://{name}", None)
+    for name in ("../disk/rows.csv", "linked.csv/../../disk/rows.csv", str(tmp_path / "disk/rows.csv")):
+        with pytest.raises(ValueError):
+            s.refs.dataset_source(f"server-dataset://{name}", None)
+
+
+# ---- malformed JSON body (list, string, number) must 400 --------------------
 
 def test_json_body_rejects_non_object(monkeypatch, tmp_path):
-    app = _load_app(monkeypatch, tmp_path)
-    client = app.app.test_client()
+    s = load_server(monkeypatch, tmp_path)
+    client = s.app.app.test_client()
     for payload in (["bad"], "bad", 42, True, None):
         import json as _json
         body = _json.dumps(payload) if payload is not None else "null"
@@ -287,55 +300,52 @@ def test_json_body_rejects_non_object(monkeypatch, tmp_path):
             assert r.content_type.startswith("application/json"), f"{ep} not JSON"
 
 
-# ---- B15: cancel of a pending job must mark it cancelled --------------------
+# ---- cancel of a pending job must mark it cancelled -------------------------
 
 def test_cancel_pending_job(monkeypatch, tmp_path):
     """Previously `cancel` on a pending job returned {ok:false,status:pending}
     because no process existed yet. The new handler marks the job cancelled
-    and _run_job checks that flag before launching the worker."""
-    app = _load_app(monkeypatch, tmp_path)
+    and takes it out of the queue."""
+    s = load_server(monkeypatch, tmp_path)
     # Hand-build a pending Job in JOBS and attempt to cancel it.
     jid = "abc123def456"
-    (app.ARTIFACTS_ROOT / jid).mkdir(parents=True, exist_ok=True)
-    job = app.Job(
-        id=jid, cmd=["/bin/sleep", "60"], kind="merge",
-        log_path=app.ARTIFACTS_ROOT / jid / "log.txt",
-    )
-    with app.JOBS_LOCK:
-        app.JOBS[jid] = job
-    client = app.app.test_client()
+    (s.config.ARTIFACTS_ROOT / jid).mkdir(parents=True, exist_ok=True)
+    job = s.jobs.Job(id=jid, kind="merge")
+    with s.jobs.JOBS_LOCK:
+        s.jobs.JOBS[jid] = job
+    client = s.app.app.test_client()
     r = client.post(f"/api/jobs/{jid}/cancel")
     assert r.status_code == 200
     body = r.get_json()
     assert body["ok"] is True and body["status"] == "cancelled"
-    assert app.JOBS[jid].status == "cancelled"
-    assert app.JOBS[jid].finished_at is not None
+    assert s.jobs.JOBS[jid].status == "cancelled"
+    assert s.jobs.JOBS[jid].finished_at is not None
 
 
-# ---- B03 (retest) — hf:// must reject dot-component path smuggling ----------
+# ---- hf:// must reject dot-component path smuggling -------------------------
 
 def test_hf_prefix_rejects_relative_path_components(monkeypatch, tmp_path):
     """Regex that let `.` / `..` through as namespace components allowed
     hf://../secret -> ../secret to leak out of the resolver. Tighten to a
     strict HF-component regex that requires each component start with an
     alphanumeric / underscore / hyphen (not a dot)."""
-    app = _load_app(monkeypatch, tmp_path)
+    s = load_server(monkeypatch, tmp_path)
     for bad in ("hf://../secret", "hf://./secret", "hf://.", "hf://..",
                 "hf://../../etc/passwd", "hf://foo/./bar", "hf://foo/../bar"):
         with pytest.raises(ValueError, match="HuggingFace Hub id"):
-            app.resolve_model_ref(bad)
+            s.refs.model_source(bad, None)
     # Legit ids with dots inside a component are still fine (model-y.1 etc).
-    assert app.resolve_model_ref("hf://microsoft/codebert-base") == "microsoft/codebert-base"
-    assert app.resolve_model_ref("hf://org_x/model-y.1") == "org_x/model-y.1"
+    assert s.refs.model_source("hf://microsoft/codebert-base", None).hub_model == "microsoft/codebert-base"
+    assert s.refs.model_source("hf://org_x/model-y.1", None).hub_model == "org_x/model-y.1"
 
 
-# ---- B14 (retest) — invalid field types inside a dict body must 400 --------
+# ---- invalid field types inside a dict body must 400 ------------------------
 
 def test_json_body_rejects_bad_field_types(monkeypatch, tmp_path):
     """`{"models": 42}` previously 500'd because the handler did `len(42)` on
     an int. Per-field validators now return structured 400 responses."""
-    app = _load_app(monkeypatch, tmp_path)
-    client = app.app.test_client()
+    s = load_server(monkeypatch, tmp_path)
+    client = s.app.app.test_client()
     bad_payloads = {
         "/api/inspect": [
             {"models": 42},
@@ -367,14 +377,14 @@ def test_json_body_rejects_bad_field_types(monkeypatch, tmp_path):
             assert any(k in msg for k in body.keys()) or "format" in msg or "metric" in msg
 
 
-# ---- B14 (retest round 2) — dataset_ref type + NaN numerics -----------------
+# ---- dataset_ref type + NaN numerics ----------------------------------------
 
 def test_evaluate_rejects_non_string_dataset_ref(monkeypatch, tmp_path):
     """`{"model": "org/x", "dataset_ref": 42}` previously 500'd because
     api_evaluate read dataset_ref via raw body.get and passed an int into
     resolve_dataset_ref's string ops. Validate as a string first."""
-    app = _load_app(monkeypatch, tmp_path)
-    client = app.app.test_client()
+    s = load_server(monkeypatch, tmp_path)
+    client = s.app.app.test_client()
     for bad in (42, ["bundled://bigclonebench"], {"ref": "x"}, 3.14):
         r = client.post("/api/evaluate",
                         json={"model": "org/x", "dataset_ref": bad},
@@ -387,8 +397,8 @@ def test_number_fields_reject_nan_and_inf(monkeypatch, tmp_path):
     """`batch_size: NaN` previously reached `int(NaN)` and 500'd. NaN/Inf
     pass the type check AND skate past range comparisons (all comparisons
     with NaN are False), so the finiteness check has to be explicit."""
-    app = _load_app(monkeypatch, tmp_path)
-    client = app.app.test_client()
+    s = load_server(monkeypatch, tmp_path)
+    client = s.app.app.test_client()
     import math as _m
     for bad in (_m.nan, _m.inf, -_m.inf):
         r = client.post("/api/evaluate",
@@ -406,15 +416,15 @@ def test_number_fields_reject_nan_and_inf(monkeypatch, tmp_path):
     assert "integer" in r.get_json()["error"].lower()
 
 
-# ---- concurrency hardening (external pressure-test findings) ---------------
+# ---- many requests at the same moment --------------------------------------
 
 def test_atomic_admission_respects_queue_cap(monkeypatch, tmp_path):
-    """P1-C: _capacity_response + _reserve + _new_job wasn't atomic, so N
+    """_capacity_response + _reserve + _new_job wasn't atomic, so N
     concurrent requests all passed the capacity check before any inserted.
     `_admit_job` folds those into one critical section; the queue cap must
     now hold under racing admissions."""
     import threading
-    app = _load_app(monkeypatch, tmp_path,
+    s = load_server(monkeypatch, tmp_path,
                     MERGESE_MAX_CONCURRENT="2",
                     MERGESE_MAX_QUEUE="4")
     admitted, rejected = [], []
@@ -422,9 +432,8 @@ def test_atomic_admission_respects_queue_cap(monkeypatch, tmp_path):
 
     def _one():
         try:
-            jid, _ = app._admit_job(owner=None, kind="pending")
-            admitted.append(jid)
-        except app._CapacityError:
+            admitted.append(s.jobs._admit_job(None, None, "inspect"))
+        except s.jobs._CapacityError:
             rejected.append(1)
         except Exception as e:
             errors.append(e)
@@ -438,11 +447,11 @@ def test_atomic_admission_respects_queue_cap(monkeypatch, tmp_path):
 
 
 def test_atomic_admission_respects_per_user_cap(monkeypatch, tmp_path):
-    """P2: per-user active-slot limit raced the JOBS insert, so one key could
+    """Per-user active-slot limit raced the JOBS insert, so one key could
     overshoot its tier.max_active (observed 7/3 under pressure). Atomic
     admission must hold the cap per owner."""
     import threading
-    app = _load_app(monkeypatch, tmp_path,
+    s = load_server(monkeypatch, tmp_path,
                     MERGESE_REQUIRE_AUTH="1",
                     MERGESE_AUTH_DB=str(tmp_path / "auth.db"),
                     MERGESE_AUTH_SECRET="test-secret",
@@ -451,22 +460,20 @@ def test_atomic_admission_respects_per_user_cap(monkeypatch, tmp_path):
                     MERGESE_KEY_DAILY_JOBS="1000",
                     MERGESE_MAX_QUEUE="100")
 
-    store = app._auth_store()
+    store = s.web.store()
     _cid, key = store.mint_key(email="alice@local")
 
     admitted, rejected = [], []
     errors = []
 
     def _one():
-        with app.app.test_request_context(
-                headers={"Authorization": f"Bearer {key}"}):
-            try:
-                jid, _ = app._admit_job(owner=None, kind="pending")
-                admitted.append(jid)
-            except app._CapacityError:
-                rejected.append(1)
-            except Exception as e:
-                errors.append(e)
+        try:
+            alice = store.authenticate(api_key=key, anon_token=None)
+            admitted.append(s.jobs._admit_job(alice, store, "inspect"))
+        except s.jobs._CapacityError:
+            rejected.append(1)
+        except Exception as e:
+            errors.append(e)
 
     threads = [threading.Thread(target=_one) for _ in range(16)]
     for t in threads: t.start()
@@ -474,19 +481,21 @@ def test_atomic_admission_respects_per_user_cap(monkeypatch, tmp_path):
     assert not errors, f"unexpected exceptions: {errors}"
     assert len(admitted) == 3, (
         f"KEY_MAX_ACTIVE=3; one key got {len(admitted)} slots")
+    # Refused jobs do not count against the budget of the day.
+    assert store.usage(store.authenticate(key, None))["jobs_used_today"] == 3
 
 
 def test_auth_store_sqlite_access_is_serialised(monkeypatch, tmp_path):
-    """P1-A: concurrent reads on the shared sqlite3 connection surfaced as
+    """Concurrent reads on the shared sqlite3 connection surfaced as
     intermittent 401 + sqlite3.InterfaceError. Hammer _client_from_key from
     many threads with a known-good key; every call must succeed."""
     import threading
-    app = _load_app(monkeypatch, tmp_path,
+    s = load_server(monkeypatch, tmp_path,
                     MERGESE_REQUIRE_AUTH="1",
                     MERGESE_AUTH_DB=str(tmp_path / "auth.db"),
                     MERGESE_AUTH_SECRET="test-secret")
-    import auth as _authmod
-    store = app._auth_store()
+    _authmod = s.auth
+    store = s.web.store()
     _cid, key = store.mint_key(email="alice@local")
 
     bad, errs = [], []
@@ -507,14 +516,15 @@ def test_auth_store_sqlite_access_is_serialised(monkeypatch, tmp_path):
 
 
 def test_download_zip_build_is_atomic(monkeypatch, tmp_path):
-    """P1-B: the download handler built _download.zip at the final path, so
-    concurrent requests could stream a half-written file. Build to .inflight
+    """The download handler built _download.zip at the final path, so
+    concurrent requests could stream a half-written file. Build to .part
     + os.replace means every reader sees either absent or complete."""
     import threading, zipfile
-    app = _load_app(monkeypatch, tmp_path)
+    # Every download holds a thread while it lasts, so give each of the 16 below one.
+    s = load_server(monkeypatch, tmp_path, MERGESE_THREADS="18")
     # Fake a merge job with a 'merged' dir containing a few files.
     jid = "concur123abc"
-    jroot = app.ARTIFACTS_ROOT / jid
+    jroot = s.config.ARTIFACTS_ROOT / jid
     merged = jroot / "merged"
     merged.mkdir(parents=True)
     for i in range(4):
@@ -522,13 +532,11 @@ def test_download_zip_build_is_atomic(monkeypatch, tmp_path):
     (merged / "config.json").write_text("{}")
 
     # Simulate a merge job in JOBS so the handler finds the artifact.
-    job = app.Job(id=jid, cmd=["/bin/true"], kind="merge",
-                  log_path=jroot / "log.txt")
-    job.status = "done"
-    with app.JOBS_LOCK:
-        app.JOBS[jid] = job
+    job = s.jobs.Job(id=jid, kind="merge", status="done")
+    with s.jobs.JOBS_LOCK:
+        s.jobs.JOBS[jid] = job
 
-    client = app.app.test_client()
+    client = s.app.app.test_client()
     sizes = []
     errs = []
 
