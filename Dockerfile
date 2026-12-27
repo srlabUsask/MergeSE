@@ -1,6 +1,6 @@
 # MergeSE - container image. For computers without a graphics card: the PyTorch in it only uses the CPU.
 
-FROM python:3.11-slim
+FROM python:3.15-slim
 
 ENV PYTHONUNBUFFERED=1 \
     PIP_NO_CACHE_DIR=1 \
