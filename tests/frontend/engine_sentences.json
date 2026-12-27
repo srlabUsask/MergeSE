@@ -1,0 +1,155 @@
+{
+ "on the page": [
+  {
+   "engine": "--metric binary is for models with two classes, and this one has X. Use --metric macro.",
+   "page": "The F1 of class 1 is for models with two classes, and this one has X. Choose the average over all classes."
+  },
+  {
+   "engine": "Going by their files, the models were fine-tuned from different bases: X. Tell `mergese merge` with --source-base which pre-trained model each one comes from.",
+   "page": "Going by their files, the models were fine-tuned from different bases: X. On the Merge page, choose the pre-trained model that each one comes from."
+  },
+  {
+   "engine": "X. Either they come from different bases, or they were trained for long. To find out, name the base with --base. Then each model is compared with it.",
+   "page": "X. Either they come from different bases, or they were trained for long. To find out, choose a base model on the Merge page. Then each model is compared with it."
+  },
+  {
+   "engine": "X. Fine-tuning rarely changes a model so much, so X from another base. The difference between the two then gets merged, too. Name the right base with --source-base, or with --base if all models come from it. A few models differ as much because they were trained for very long: ignore this only if you know that the base is right.",
+   "page": "X. Fine-tuning rarely changes a model so much, so X from another base. The difference between the two then gets merged, too. On the Merge page, click “Fine-tuned from a different base” under the model and name the right one, or change the base model if all models come from it. A few models differ as much because they were trained for very long: ignore this only if you know that the base is right."
+  },
+  {
+   "engine": "X, the --source-base of X, X, so it is a fine-tuned model itself. What it had learned is left out of the merge. If it was made from X, give - in its place. Otherwise, give the pre-trained model that it was made from.",
+   "page": "X, from which the changes of X are measured, X, so it is a fine-tuned model itself. What it had learned is left out of the merge. If it was made from X, choose that one in its place. Otherwise, choose the pre-trained model that it was made from."
+  },
+  {
+   "engine": "The classifiers cannot be merged, because X. The result keeps the classifier of its base (X).|The result has no classifier: to test it, borrow the classifier of one of the models with `mergese evaluate --head-from`.|The result has no classifier, so it cannot be scored by itself.",
+   "page": "The classifiers cannot be merged, because X. The result keeps the classifier of its base (X).|The result has no classifier: to test it, borrow the classifier of one of the models on the Evaluate page.|The result has no classifier, so it cannot be scored by itself."
+  },
+  {
+   "engine": "Going by their files, all models were fine-tuned from X. If X is not that model, use X as --base. Otherwise the difference between the two gets merged, too.",
+   "page": "Going by their files, all models were fine-tuned from X. If X is not that model, choose X as the base model. Otherwise the difference between the two gets merged, too."
+  },
+  {
+   "engine": "X is identical to its own base X, so nothing that it learned would be left in the merge. As its --source-base, give the pre-trained model that it was fine-tuned from, or - if that is the one after --base.",
+   "page": "X is identical to its own base X, so nothing that it learned would be left in the merge. Choose the pre-trained model that it was fine-tuned from."
+  },
+  {
+   "engine": "--method architecture scores each layer swap, so its base needs a trained classifier. X has none that can be used: X. Use one of your fine-tuned models as --base.",
+   "page": "Each layer swap gets a score, so the model that it starts from needs a trained classifier. X has none that can be used: X. Put a model with a classifier first."
+  },
+  {
+   "engine": "An architecture merge keeps the classifier of its base (X).",
+   "page": "A layer swap keeps the classifier of the model that it starts from (X)."
+  },
+  {
+   "engine": "--encoder-only was given|X",
+   "page": "you asked for the encoder only|X"
+  },
+  {
+   "engine": "--include-heads asks for a merged classifier, but these cannot be merged: X. Without --include-heads, only the encoders are merged.",
+   "page": "You asked for a merged classifier, but these cannot be merged: X. Without this wish, only the encoders are merged."
+  },
+  {
+   "engine": "--method architecture swaps the layers of BERT and RoBERTa style encoders, and X is built differently. Use one of the other methods.",
+   "page": "Layer swap exchanges the layers of BERT and RoBERTa style encoders, and X is built differently. Use one of the other methods."
+  },
+  {
+   "engine": "Each model was compared with its own base, as in a merge with the same --source-base options.",
+   "page": "Each model was compared with its own base, as in a merge of these models."
+  },
+  {
+   "engine": "X holds X, but the task X is about X. The file is scored as it is. If the model was trained for another task, name that with --task.",
+   "page": "X holds X, but the task X is about X. The file is scored as it is. If the model was trained for another task, choose test data for that task."
+  },
+  {
+   "engine": "X Please try another --format. If you need this one, report it at https://github.com/srlabUsask/MergeSE/issues (torch X, transformers X).",
+   "page": "X Please try another format. If you need this one, report it at https://github.com/srlabUsask/MergeSE/issues (torch X, transformers X)."
+  },
+  {
+   "engine": "An ONNX file can hold 2 GB of weights, and X has X GB. Use --format huggingface or torchscript.",
+   "page": "An ONNX file can hold 2 GB of weights, and X has X GB. Choose Hugging Face or TorchScript."
+  },
+  {
+   "engine": "X is in PyTorch's old file format, which PyTorch X can no longer open. Either install an older PyTorch (pip install \"torch<2.16\"), or use a copy of this model that is saved as safetensors. With the older PyTorch, `mergese export <this model> --output <new folder>` makes such a copy.",
+   "page": "X is in PyTorch's old file format, which PyTorch X can no longer open. Upload a copy that is saved as safetensors. To make one, install an older PyTorch on your computer (pip install \"torch<2.16\"), and run `mergese export <this model> --output <new folder>`."
+  },
+  {
+   "engine": "X|X If it was merged from models that have a classifier, score it with that of one of them (on the command line: --head-from <that model>).",
+   "page": "X|X If it was merged from models that have a classifier, score it with that of one of them. On the Evaluate page, choose it under “Classifier from”."
+  },
+  {
+   "engine": "Add #config= and one of: X",
+   "page": "Add it again and name one of its subsets: X"
+  },
+  {
+   "engine": "Name them, for example #columns=code,label or #columns=code1,code2,label, or use another split: X.|.",
+   "page": "Add it again and name them, for example code,label or code1,code2,label, or use another split: X.|."
+  },
+  {
+   "engine": "These splits do: X. Choose one with #split=X.",
+   "page": "These splits do: X. Add it again with one of them."
+  },
+  {
+   "engine": "Choose other columns with #columns=.",
+   "page": "Add it again and name other columns."
+  },
+  {
+   "engine": "The merge starts from X, but none of the models was fine-tuned from it. They come from X. What a model learned fits the base that it learned it with, so the scores can drop. To avoid that, use X as --base.",
+   "page": "The merge starts from X, but none of the models was fine-tuned from it. They come from X. What a model learned fits the base that it learned it with, so the scores can drop. To avoid that, choose X as the base model."
+  },
+  {
+   "engine": "the model was saved with transformers X, and only X is installed: pip install --upgrade transformers tokenizers",
+   "page": "the model was saved with transformers X, and this server only has X"
+  }
+ ],
+ "only on the command line": [
+  "--weights must be numbers separated by commas, such as \"1,1,0.5\"; got \"X\".",
+  "--weights must all be finite numbers; got X.",
+  "--weights cannot be negative; got X. To leave a model out, do not list it.",
+  "--weights are all 0, so no model would count. Give at least one a weight above 0.",
+  "--drop-rate must be at least 0 and below 1.",
+  "--pcb-ratio must be above 0 and at most 1.",
+  "--pcb-scope must be one of X.",
+  "could not locate encoder.layer.N.* keys in the state dict - the architecture merger only supports BERT/RoBERTa-style encoders.",
+  "An architecture merge needs at least one model besides the base.",
+  "The device X is not available on this machine. Use --device cpu.",
+  "There are X models, but --weights lists X. Give one weight for each.",
+  "--method architecture needs --eval-data, a CSV file with labelled examples: it tries layer swaps and keeps those that score better.",
+  "--seed changes nothing here. Only X uses it.",
+  "--method X",
+  "--weights",
+  "--source-base",
+  "--encoder-only",
+  "--include-heads",
+  "There are X models, but --source-base was given for X. Give it once per model, in the same order, with \"-\" for a model that was fine-tuned from --base.",
+  "--source-base X",
+  "--source-base is for models that were fine-tuned from something else than the common base, so it needs --base, too.",
+  "--format X does not fit the name X: this ending stands for X. Choose another name, or leave --format out.",
+  "There is already a file X, and it is not a report of MergeSE. Choose another name for --json-out.",
+  "--dataset means the same as --test-file. Give only one of them.",
+  "--dataset X is not used, because --test-file says what the model is scored on.",
+  "MergeSE knows the benchmark X, but does not download it. Pass your copy as a CSV file with --test-file. X",
+  "There is no file X, and no benchmark with that name in `mergese tasks`.",
+  "There is nothing to test the model on. Pass a CSV file with --test-file. X For a first try with a clone detector, use the sample bundled://bigclonebench.",
+  "pip install --upgrade sentencepiece protobuf",
+  "X|Download that version with `hf download X --revision X --local-dir <folder>`, and use the folder.",
+  "Download it with `hf download X --revision X --include X --local-dir <folder>`, and use <folder>/X.",
+  "Name the split, as in hf-dataset://X#split=train. To use single files, download them and use their rows as a CSV file.",
+  "The options are #split=test, #columns=code1,code2,label and #config=name.",
+  "#columns= has to name two or three columns, with the label last.",
+  "For example #columns=func,target or #columns=code1,code2,label."
+ ],
+ "told by the table of scores": [
+  "Every row used from X belongs to class X. The F1 score means nothing for such data. Use a file with examples of every class.",
+  "The model gives all X rows the label X, so it does not tell the classes apart.X",
+  "X has layers that were chosen because they scored well on rows of X, so its score on this data is too good. Test it on data that was not used to choose them.",
+  "Only the first X rows of X were readX. Without a limit, all rows are used.",
+  "X reads at most X tokens, so longer examples are cut there and not at X.",
+  "No label in X is 1, so F1, precision and recall are about class X of X. Another model can have another class 1, and then their scores cannot be compared. To have one class for all models, use the labels 0 and 1, and say in a column label_name what they mean."
+ ],
+ "behind a remark of the table": [
+  "X is worse than guessing: X",
+  "X gives the label X to X. The labels in X may number the classes in another order than the model, or its rows are very different from the training data. If it is the labels, X",
+  "X gives the label X to X. The names of the classes may be in another order than the model learned them, in the config.json of X or in X, or these rows are very different from the training data. If it is the config.json, correct the order in id2label there.",
+  "The model X: X With this label for every row, the F1 of class X would be X."
+ ]
+}

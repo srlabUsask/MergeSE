@@ -1,0 +1,42 @@
+[
+ {
+  "server": "Uploaded model not found: 3989347aecf74fef.",
+  "page": "This model is no longer on the server."
+ },
+ {
+  "server": "Uploaded dataset not found: 0dce88f460384d0d.",
+  "page": "This test data is no longer on the server."
+ },
+ {
+  "server": "Job result not found: 0aa4268aa7c5.",
+  "page": "This model is no longer on the server."
+ },
+ {
+  "server": "dataset://0dce88f460384d0d has just been deleted.",
+  "page": "This test data is no longer on the server."
+ },
+ {
+  "server": "server://clone-detector is not on this server any more.",
+  "page": "This model is no longer on the server."
+ },
+ {
+  "server": "models must name at least two models, and at most 16.",
+  "page": "Pick at most 16 models."
+ },
+ {
+  "server": "Use fewer rows, 830 at most, a smaller eval_max_length, or smaller models.",
+  "page": "Use fewer rows, 830 at most, a smaller “Longest input”, or smaller models."
+ },
+ {
+  "server": "Use fewer rows, 10,000 at most, a smaller max_length, or a smaller model.",
+  "page": "Use fewer rows, 10,000 at most, a smaller “Longest input”, or a smaller model."
+ },
+ {
+  "server": "Upload a zip file of the folder. A program that sends the files one by one can also give each its path as its name, such as my_model/checkpoint-500/config.json.",
+  "page": "Upload a zip file of the folder."
+ },
+ {
+  "server": "Hugging Face could not be reached. Try again in a few minutes. This job used the copy of hf-dataset://org/clones that was here already. There may be a newer version.",
+  "page": "Hugging Face could not be reached. Try again in a few minutes. This job used the copy of org/clones that was here already. There may be a newer version."
+ }
+]

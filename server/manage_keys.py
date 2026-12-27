@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Offline admin CLI for MergeSE API keys.
 
-Mint, list, and revoke API keys directly against the auth database, without the
-server running. The plaintext key is printed exactly once at mint time; only
-its hash is stored.
+Mint, list, and revoke API keys directly against the account database, whether or
+not the server is running. The plaintext key is printed exactly once at mint time;
+only its hash is stored.
 
 Examples
 --------
@@ -17,30 +17,31 @@ Examples
     python server/manage_keys.py list
     python server/manage_keys.py revoke cli_1a2b3c4d5e6f7a8b
 
-The database path and signing secret follow the same env vars the server uses
-(MERGESE_AUTH_DB, MERGESE_AUTH_SECRET), so point them at the same values.
+In Docker: docker compose exec mergese python server/manage_keys.py list
+
+It uses the same database as the server if it sees the same settings
+(MERGESE_AUTH_DB or MERGESE_ARTIFACTS). Every command prints which one it uses.
 """
 import argparse
-import os
 import sys
+import time
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-import auth  # noqa: E402
+ROOT = Path(__file__).resolve().parents[1]
+if sys.path[0] == str(ROOT / "server"):
+    sys.path[0] = str(ROOT)     # so that `server` is importable when this runs as a script
+
+from server import auth, config  # noqa: E402
 
 
 def _store() -> auth.AuthStore:
-    db = Path(os.environ.get(
-        "MERGESE_AUTH_DB",
-        str(Path(__file__).resolve().parent.parent / "artifacts" / "_auth" / "auth.db")))
-    secret = auth.load_secret(os.environ.get("MERGESE_AUTH_SECRET"),
-                              db.parent / "signing.secret")
-    return auth.AuthStore(db, secret)
+    print(f"Account database: {config.AUTH_DB}", file=sys.stderr)
+    # Keys do not depend on the signing secret, so there is no need to read (or create) it here.
+    return auth.AuthStore(config.AUTH_DB, secret=b"")
 
 
 def cmd_mint(args) -> None:
-    store = _store()
-    client_id, plaintext = store.mint_key(args.email, args.tier, args.daily_limit)
+    client_id, plaintext = _store().mint_key(args.email, args.tier, args.daily_limit)
     print("client_id :", client_id)
     print("api_key   :", plaintext)
     print("tier      :", args.tier)
@@ -54,17 +55,17 @@ def cmd_revoke(args) -> None:
 
 
 def cmd_list(args) -> None:
-    store = _store()
-    rows = store._conn.execute(
-        "SELECT client_id, email, tier, daily_limit, created_at, last_used_at, "
-        "disabled FROM api_clients ORDER BY created_at DESC").fetchall()
+    rows = _store().list_keys()
     if not rows:
         print("(no keys)")
         return
+    def day(ts):
+        return time.strftime("%Y-%m-%d", time.gmtime(ts)) if ts else "never"
     for r in rows:
-        flag = "DISABLED" if r["disabled"] else "active"
-        print(f"{r['client_id']}  {flag:8}  tier={r['tier']:8}  "
-              f"limit={r['daily_limit']}  email={r['email']}")
+        limit = r["daily_limit"] if r["daily_limit"] is not None else auth.TIERS[r["tier"]].daily_jobs
+        print(f"{r['client_id']}  {'DISABLED' if r['disabled'] else 'active':8}  tier={r['tier']:8}  "
+              f"limit={limit}  created={day(r['created_at'])}  used={day(r['last_used_at'])}  "
+              f"email={r['email'] or '-'}")
 
 
 def main() -> None:
@@ -82,11 +83,14 @@ def main() -> None:
     r.add_argument("client_id")
     r.set_defaults(func=cmd_revoke)
 
-    l = sub.add_parser("list", help="list keys")
-    l.set_defaults(func=cmd_list)
+    ls = sub.add_parser("list", help="list keys")
+    ls.set_defaults(func=cmd_list)
 
     args = p.parse_args()
-    args.func(args)
+    try:
+        args.func(args)
+    except auth.AuthError as e:
+        sys.exit(f"Error: {e.message}")
 
 
 if __name__ == "__main__":

@@ -33,6 +33,9 @@ build/
 !.vscode/extensions.json
 !.vscode/launch.json
 
+# The operator's own settings on a server, which can hold secrets
+docker-compose.override.yml
+
 # Local scratch
 scratch/
 

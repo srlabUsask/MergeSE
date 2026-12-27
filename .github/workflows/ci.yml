@@ -33,15 +33,15 @@ jobs:
         with:
           python-version: "3.11"
           cache: pip
-      - name: Install linter
+      - name: Install the tools
         run: |
           python -m pip install --upgrade pip
-          pip install ruff==0.6.9
-      - name: ruff (unused imports, syntax, security basics)
-        # Rule set is tuned in pyproject.toml [tool.ruff.lint]. Deliberately
-        # narrow so day-1 CI doesn't drown PRs in style nits - project can
-        # tighten later once the baseline is clean.
-        run: ruff check --output-format=github mergese.py mergese_tasks.py server/ tests/
+          pip install ruff==0.6.9 mypy==2.5.0
+      # pyproject.toml says which rules count.
+      - name: ruff (likely mistakes, style)
+        run: ruff check --output-format=github .
+      - name: mypy (types)
+        run: mypy
 
   frontend-syntax:
     name: Frontend syntax check
@@ -51,14 +51,14 @@ jobs:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
         with:
-          node-version: "20"
-      - name: Validate app.js parses as modern browser JS
-        # Can't just `node --check` - the file uses browser APIs (fetch,
-        # window, DOM). Use acorn, which parses modern JS without needing a
-        # DOM shim and reports syntax errors with line numbers.
+          node-version: "22"
+      - name: Every script is valid
         run: |
-          npm install --no-fund --no-audit --silent acorn@8
-          node -e "require('acorn').parse(require('fs').readFileSync('frontend/app.js','utf8'),{ecmaVersion:'latest',sourceType:'script'});console.log('frontend/app.js parses OK')"
+          for file in frontend/js/*.js; do
+            node --check --input-type=module < "$file" || { echo "::error file=$file::not a valid module"; exit 1; }
+          done
+      - name: Tests of the page's own rules
+        run: node --test tests/frontend/*.test.mjs
 
   preset-schema:
     name: Preset catalogue sanity
@@ -82,14 +82,13 @@ jobs:
           bad = []
           for p in data["presets"]:
               body = p.get("body", {})
-              refs = list(body.get("models") or [])
-              for k in ("base", "model"):
-                  if body.get(k): refs.append(body[k])
+              refs = [r for r in (body.get("models") or []) + (body.get("source_bases") or []) if r]
+              refs += [body[k] for k in ("base", "model", "head_from", "dataset_ref", "eval_data") if body.get(k)]
               for ref in refs:
                   if ref.startswith(("./","../","/")) or "\\" in ref:
-                      bad.append((p.get("name"), ref))
+                      bad.append((p["id"], ref))
           if bad:
-              for name, ref in bad: print(f"::error::preset {name!r} references non-portable path {ref!r}")
+              for id_, ref in bad: print(f"::error::preset {id_!r} references non-portable path {ref!r}")
               sys.exit(1)
           print(f"OK: {len(data['presets'])} presets validate cleanly")
           PY
@@ -98,16 +97,19 @@ jobs:
   # Full test matrix. Separate job per Python version so failures are
   # attributable without reading a wall of logs. fail-fast=false so one
   # red version doesn't short-circuit the others - we want to know if a
-  # new 3.12 incompatibility slips in while 3.11 is still green.
+  # new 3.14 incompatibility slips in while 3.11 is still green.
+  #
+  # Python 3.11 gets the versions in requirements.lock, like the Docker
+  # image. The others get the newest versions that pyproject.toml allows.
   # ------------------------------------------------------------------
   test:
     name: pytest (py${{ matrix.python-version }})
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
-        python-version: ["3.10", "3.11", "3.12"]
+        python-version: ["3.10", "3.11", "3.12", "3.13", "3.14"]
     steps:
       - uses: actions/checkout@v7
 
@@ -116,21 +118,23 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
           cache: pip
+          cache-dependency-path: |
+            pyproject.toml
+            requirements.lock
 
-      - name: Install CPU PyTorch
+      - name: Install the locked versions
+        if: matrix.python-version == '3.11'
+        run: pip install --extra-index-url https://download.pytorch.org/whl/cpu -r requirements.lock
+
+      - name: Install MergeSE and what the tests need
         run: |
           python -m pip install --upgrade pip
-          pip install --index-url https://download.pytorch.org/whl/cpu torch
-
-      - name: Install package with dev + server + export deps
-        run: pip install -e ".[dev,server,export]"
+          pip install --extra-index-url https://download.pytorch.org/whl/cpu -e ".[dev]"
 
       - name: Run test suite with coverage
         run: |
-          pip install coverage[toml]
-          coverage run -m pytest -q --maxfail=5
-          coverage xml -o coverage.xml
-          coverage report --fail-under=55
+          pip install pytest-cov
+          pytest -q -n 4 --maxfail=5 -m "not e2e" --cov --cov-report=term --cov-report=xml --cov-fail-under=90
 
       - name: Upload coverage artefact
         uses: actions/upload-artifact@v4
@@ -140,3 +144,93 @@ jobs:
           path: coverage.xml
           retention-days: 14
           if-no-files-found: ignore
+
+  # ------------------------------------------------------------------
+  # Merges and scores must not depend on the version of transformers.
+  # It has changed how it builds, saves and loads models, and people
+  # keep the version that their own project needs. The first row has the
+  # oldest versions that pyproject.toml allows, the second one the last
+  # transformers before version 5.
+  # ------------------------------------------------------------------
+  older-versions:
+    name: Engine with transformers ${{ matrix.transformers }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { transformers: "4.40.0", torch: "2.6.0", python-version: "3.10" }
+          - { transformers: "4.57.6", torch: "2.9.0", python-version: "3.12" }
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+          cache-dependency-path: pyproject.toml
+      - name: Install MergeSE with these versions
+        run: |
+          python -m pip install --upgrade pip
+          pip install --extra-index-url https://download.pytorch.org/whl/cpu \
+            torch==${{ matrix.torch }} transformers==${{ matrix.transformers }} -e ".[dev]"
+      - name: Run the tests of the engine
+        run: |
+          pytest -q -n 4 --maxfail=5 tests/test_engine_*.py tests/test_merge_math.py tests/test_wudi.py \
+            tests/test_tasks_and_heads.py tests/test_data.py tests/test_tiny_models.py
+
+  # ------------------------------------------------------------------
+  # The product as people use it: the real command line and a real
+  # server, with tiny models that are trained on the spot. Needs no
+  # network once everything is installed.
+  # ------------------------------------------------------------------
+  e2e:
+    name: End to end
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: |
+            pyproject.toml
+            requirements.lock
+      - name: Install the locked versions and MergeSE
+        run: |
+          pip install --extra-index-url https://download.pytorch.org/whl/cpu -r requirements.lock
+          pip install --extra-index-url https://download.pytorch.org/whl/cpu -e ".[dev]"
+      - name: Run the end-to-end tests
+        run: pytest -q -n 4 tests/e2e --ignore tests/e2e/test_browser.py
+
+  # ------------------------------------------------------------------
+  # The page in a real browser, on a real server: every view, with the
+  # mouse and the keyboard, on a phone, and checked for accessibility.
+  # ------------------------------------------------------------------
+  browser:
+    name: Page in ${{ matrix.browser }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        browser: [chromium, firefox, webkit]      # webkit is the engine of Safari
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: |
+            pyproject.toml
+            requirements.lock
+      - name: Install the locked versions, MergeSE and the browser
+        run: |
+          pip install --extra-index-url https://download.pytorch.org/whl/cpu -r requirements.lock
+          pip install --extra-index-url https://download.pytorch.org/whl/cpu -e ".[dev,browser]"
+          playwright install --with-deps ${{ matrix.browser }}
+      - name: Run the browser tests
+        run: pytest -q -n 4 --dist loadscope tests/e2e/test_browser.py
+        env:
+          MERGESE_E2E_BROWSER: ${{ matrix.browser }}

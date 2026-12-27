@@ -2,7 +2,7 @@ name: Wheel install smoke
 
 # A fresh `pip install mergese` has to serve the UI and the bundled datasets
 # from the install location, not from the repo tree. This workflow catches
-# the whole class of regressions (B13 and future friends) by building an
+# files that were left out of the package, by building an
 # sdist + wheel, installing them into a clean venv OUTSIDE the checkout,
 # starting the server with no checkout on PYTHONPATH, and curl-ing the
 # endpoints a visitor would hit.
@@ -20,8 +20,7 @@ on:
       - "server/**"
       - "frontend/**"
       - "data/benchmarks/**"
-      - "mergese.py"
-      - "mergese_tasks.py"
+      - "mergese*.py"
       - ".github/workflows/wheel.yml"
   workflow_dispatch:
 
@@ -55,19 +54,19 @@ jobs:
 
       - name: Inspect wheel contents
         # Sanity: the wheel must contain presets.json, the frontend assets,
-        # and the bundled benchmark CSVs. zipgrep is faster than extracting.
+        # and the bundled benchmark CSVs. tests/test_server_packaging.py compares every file.
         run: |
           set -e
           whl=$(ls dist/*.whl | head -1)
           echo "== wheel: $whl =="
-          python -m zipfile -l "$whl" | sed -n '1,80p'
-          for required in \
+          python -m zipfile -l "$whl" | tee contents.txt
+          for required in mergese*.py \
               "server/presets.json" \
               "share/mergese/frontend/index.html" \
-              "share/mergese/frontend/app.js" \
+              "share/mergese/frontend/js/main.js" \
               "share/mergese/data/benchmarks/index.json" \
               "share/mergese/data/benchmarks/bigclonebench_demo.csv"; do
-            if ! python -m zipfile -l "$whl" | grep -q "$required"; then
+            if ! grep -q "$required" contents.txt; then
               echo "::error::wheel is missing $required"; exit 1
             fi
           done
@@ -79,7 +78,7 @@ jobs:
           cd /tmp/wheel-smoke
           python -m venv .venv
           # Install CPU torch first so the mergese dep resolver picks it up.
-          .venv/bin/pip install --index-url https://download.pytorch.org/whl/cpu torch
+          .venv/bin/pip install --index-url https://download.pytorch.org/whl/cpu "torch>=2.6,<2.16"
           # Install the wheel with its `server` extra. The `WHL[extra]`
           # syntax attaches the extra to the wheel file; a bare `.[server]`
           # here would refer to /tmp/wheel-smoke (not a package) and fail.
@@ -107,7 +106,7 @@ jobs:
       - name: Hit the endpoints a visitor would hit
         run: |
           set -e
-          for path in / /index.html /app.js /styles.css /favicon.svg /api/health /api/v1/config /api/tasks /api/presets; do
+          for path in / /index.html /js/main.js /mergese.css /favicon.svg /api/health /api/v1/config /api/tasks /api/presets; do
             code=$(curl -sS -o /dev/null -w "%{http_code}" "http://127.0.0.1:18870${path}")
             echo "  ${code}  ${path}"
             if [ "$code" != "200" ]; then

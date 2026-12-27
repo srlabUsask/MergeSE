@@ -1,37 +1,49 @@
+# Do not put your own settings into this file: the next `git pull` would stop because of them. Create a file
+# called docker-compose.override.yml next to it instead. Docker reads both, and updates leave yours alone:
+#
+#   services:
+#     mergese:
+#       environment:
+#         MERGESE_REQUIRE_AUTH: "1"
+#         MERGESE_CHECKPOINTS: /data/checkpoints
+#       volumes:
+#         - /srv/models:/data/checkpoints:ro
+#
+# docs/WEB.md lists all settings, docs/DEPLOY.md shows more examples.
+
 services:
   mergese:
     build: .
     image: mergese:latest
     container_name: mergese
     restart: unless-stopped
-    # Resource caps so a single heavy or runaway job cannot exhaust the host.
-    # Tune to the VM; leave headroom for the OS and nginx.
-    mem_limit: 6g
-    cpus: 3.0
+    # Time to end running jobs in an orderly way. Docker's default is 10 seconds.
+    stop_grace_period: 40s
+    # Keeps the last 100 MB of the log. Docker's default keeps everything until the disk is full.
+    logging:
+      driver: local
+    # So that a heavy job cannot exhaust the machine. Adjust to yours, and leave some for the system and nginx.
+    # MergeSE notices the CPU limit and divides it among the jobs that run at the same time.
+    # With fewer than 3 CPUs, Docker refuses to start. Then write MERGESE_CPUS=2 into a file .env next to this one.
+    mem_limit: ${MERGESE_MEMORY:-6g}
+    cpus: ${MERGESE_CPUS:-3.0}
     pids_limit: 512
     ports:
+      # Only this machine can reach it. nginx makes it public, see docs/DEPLOY.md.
       - "127.0.0.1:8765:8765"
     environment:
-      MERGESE_HOST: "0.0.0.0"
-      MERGESE_PORT: "8765"
       MERGESE_MAX_CONCURRENT: "2"
-      # Cap on queued + running jobs before new submissions get a 429.
+      # Jobs waiting plus running. More are refused until one ends.
       MERGESE_MAX_QUEUE: "8"
-      # Hours before uploads and job artifacts are auto-removed to protect disk.
+      # Hours after which uploads and results are deleted.
       MERGESE_UPLOAD_TTL_HOURS: "48"
       MERGESE_ARTIFACT_TTL_HOURS: "48"
-      # Server-mounted checkpoints are OFF by default: the tool is upload-driven,
-      # and public base models are offered as HuggingFace suggestions. An operator
-      # who wants to preload a curated set can uncomment MERGESE_CHECKPOINTS below
-      # and the matching read-only volume mount.
-      # MERGESE_CHECKPOINTS: "/data/checkpoints"
+      # nginx on this machine reaches the container through one of Docker's own networks.
+      MERGESE_TRUSTED_PROXIES: "127.0.0.0/8,172.16.0.0/12,192.168.0.0/16"
     volumes:
       - hf_cache:/data/hf
       - artifacts:/app/artifacts
       - uploads:/app/uploads
-      # Optional: mount a curated checkpoint directory read-only (pairs with the
-      # MERGESE_CHECKPOINTS line above).
-      # - ${MERGESE_CKPT_HOST:-./checkpoints}:/data/checkpoints:ro
 
 volumes:
   hf_cache:

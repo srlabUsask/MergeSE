@@ -1,0 +1,8 @@
+# The source package also holds what is needed to test, change and deploy MergeSE.
+graft data
+graft deploy
+graft docs
+graft frontend
+graft tests
+include Dockerfile docker-compose.yml .dockerignore requirements.txt requirements.lock CITATION.cff *.md
+global-exclude *.py[cod] .DS_Store

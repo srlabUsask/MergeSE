@@ -1,7 +1,7 @@
 name: Release
 
-# When a `v*` tag is pushed, build the sdist + wheel + ONNX export extras,
-# smoke-test the fresh install, and publish both the artefacts to a GitHub
+# When a `v*` tag is pushed, build the sdist and the wheel, smoke-test a
+# fresh install of the wheel, and publish both artefacts to a GitHub
 # Release. PyPI publish is wired behind a secret but kept off by default so a
 # first-time tag doesn't accidentally push to PyPI; flip the `publish-pypi`
 # input of the workflow_dispatch to turn it on when the account is ready.
@@ -28,30 +28,33 @@ jobs:
     timeout-minutes: 20
     outputs:
       version: ${{ steps.version.outputs.version }}
+      prerelease: ${{ steps.version.outputs.prerelease }}
     steps:
       - uses: actions/checkout@v7
-        with:
-          fetch-depth: 0  # tag history for setuptools-scm compatibility
       - uses: actions/setup-python@v7
         with:
           python-version: "3.11"
           cache: pip
-      - name: Resolve version
-        id: version
-        run: |
-          # If invoked by a tag, use that; else fall back to the version in pyproject.
-          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
-            v="${GITHUB_REF_NAME#v}"
-          else
-            v=$(python -c "import tomllib,pathlib;print(tomllib.loads(pathlib.Path('pyproject.toml').read_text())['project']['version'])")
-          fi
-          echo "version=$v" >> "$GITHUB_OUTPUT"
-          echo "Building version: $v"
       - name: Build
         run: |
           python -m pip install --upgrade pip build==1.2.2
           python -m build --sdist --wheel --outdir dist
           ls -la dist/
+      - name: Resolve version
+        id: version
+        # __version__ in mergese.py is the only place where the version is written. A tag has to name the same version,
+        # but may write it as people do: v2.2.0-rc1 is 2.2.0rc1 for Python.
+        run: |
+          v=$(basename dist/mergese-*-py3-none-any.whl | cut -d- -f2)
+          echo "Built version: $v"
+          ask() {
+            python -c "import sys; from packaging.version import Version; v = Version(sys.argv[1]); print($2)" "$1"
+          }
+          if [ "$GITHUB_REF_TYPE" = "tag" ] && [ "$(ask "$GITHUB_REF_NAME" v)" != "$v" ]; then
+            echo "::error::The tag is $GITHUB_REF_NAME, but mergese.py says $v"; exit 1
+          fi
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+          echo "prerelease=$(ask "$v" 'str(v.is_prerelease).lower()')" >> "$GITHUB_OUTPUT"
       - name: Smoke-install the built wheel
         # Mirrors the wheel.yml smoke, kept here so a tagged release can
         # never go out without the install-side check passing.
@@ -64,7 +67,7 @@ jobs:
           mkdir -p /tmp/release-smoke
           cd /tmp/release-smoke
           python -m venv .venv
-          .venv/bin/pip install --index-url https://download.pytorch.org/whl/cpu torch
+          .venv/bin/pip install --index-url https://download.pytorch.org/whl/cpu "torch>=2.6,<2.16"
           WHL=$(ls "$GITHUB_WORKSPACE"/dist/*.whl | head -n 1)
           .venv/bin/pip install "${WHL}[server]" --find-links "$GITHUB_WORKSPACE"/dist
           .venv/bin/python -c "import server.app as a; print('OK routes=', len(a.app.url_map._rules))"
@@ -91,8 +94,8 @@ jobs:
         with:
           files: dist/*
           generate_release_notes: true
-          # Mark as prerelease when the tag has a hyphen (v0.3.0-rc1, etc).
-          prerelease: ${{ contains(github.ref_name, '-') }}
+          # true for alpha, beta and rc versions, such as 2.2.0rc1
+          prerelease: ${{ needs.build.outputs.prerelease }}
 
   pypi-publish:
     name: Publish to PyPI (opt-in)

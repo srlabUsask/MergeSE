@@ -1,17 +1,29 @@
+# Everything that the command line tool and the web server use. pyproject.toml declares the same packages, by feature.
+#
+# requirements.lock holds the exact versions that the Docker image installs. CONTRIBUTING.md says when and how to
+# refresh it.
+
 click>=8.1
-torch>=2.0
+# 2.6 is the first version in which weights_only=True really keeps a .bin file from running code (CVE-2025-32434).
+# 2.16 no longer reads .bin files in the old format and no longer writes TorchScript.
+torch>=2.6,<2.16
 transformers>=4.40
 safetensors>=0.4
+# transformers needs these two for tokenizers whose vocabulary is a *.model file (PLBART, DeBERTa v3, T5), but does not
+# install them. sentencepiece 0.2.0 is the first version that goes with protobuf 4 and later.
+sentencepiece>=0.2.0
+protobuf>=3.20.2
 rich>=13.0
-tqdm>=4.65
 numpy>=1.23
-# server only - safe to install everywhere
-flask>=3.0
-flask-cors>=4.0
-gunicorn>=21.2
-# HuggingFace Datasets (server picks them up if installed; pure-python fallback otherwise)
-datasets>=2.18
-# ONNX export (`mergese export --format onnx`). torch.onnx can't save without
-# onnx; torch >= 2.1 also imports onnxscript during the export call.
+
+# Web server
+flask>=3.1
+flask-cors>=6.0
+gunicorn>=23.0
+# Datasets from Hugging Face. Versions before 4 run programs that come with a dataset.
+datasets>=4.0
+
+# Export to ONNX. onnxruntime is there to check the exported file.
 onnx>=1.14
 onnxscript>=0.1
+onnxruntime>=1.17
